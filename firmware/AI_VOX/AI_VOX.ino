@@ -11,7 +11,16 @@
 #include "VoxDisplay.h"
 #include "VoxKnock.h"
 #include "TankArt.h"
+#include "Shake.h"
+#include "LiveLab.h"
 static VoxKnock knock;
+#include "SoundActions.h"
+static SoundActions gestures;
+static LiveLab lab;
+static Shake shake;
+static bool labMode=false;
+static uint32_t shakeAt=0;
+static volatile bool shakePending=false;
 #include <WiFi.h>
 #include <time.h>
 
@@ -7296,6 +7305,10 @@ void processTouch() {
 }
 
 // ------------------------------ Setup / Loop ---------------------------------
+static void onTilt() {
+  if(shake.edge(millis())) shakePending=true;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(500);
@@ -7352,6 +7365,9 @@ void setup() {
   spreadInitialFishLayout();
   applyBubblePopulation(true);
 
+  // Dry contact ONLY: GPIO6 to GND. Never connect to 5V.
+  pinMode(6, INPUT_PULLUP);
+  if(Shake::binding!=Shake::Disabled) attachInterrupt(digitalPinToInterrupt(6),onTilt,CHANGE);
   Serial.println(knock.begin() ? "Knock mic ready" : "Mic unavailable: buttons only");
   lastMs = millis();
   aquariumNowMs = lastMs;
@@ -7371,6 +7387,42 @@ void loop() {
   aquariumNowMs += aquariumStepMs;
   float dt = aquariumStepMs * 0.001f;
 
+  if(shakePending) {
+    shakePending=false;
+    shakeAt=now;
+    knock.reset();
+    gestures = {};
+    lab.d.wind=lab.d.pure=0;
+    if(Shake::binding==Shake::ToggleLab) {
+      labMode=!labMode;
+      if(labMode) lab.reset();
+      Serial.println(labMode?"MODE LAB":"MODE TANK");
+    } else if(Shake::binding==Shake::NextStyle) {
+      tankStyle=static_cast<TankArt::Style>((tankStyle+1)%TankArt::Count);
+      markSettingsDirty();
+    } else if(Shake::binding==Shake::NextPreset) nextTankPreset();
+    else if(Shake::binding==Shake::Feed) startAutoFeedSprinkle(now);
+  }
+  const bool settling=now-shakeAt<650;
+  if(labMode || settling) {
+    knock.drain([&](const int32_t pcm[][2]) { if(labMode && !settling) lab.process(pcm); });
+  }
+  if(labMode) {
+    serviceSettingsPersistence(now);
+    if(spriteReady && (int32_t)(now-lab.nextFrame)>=0) {
+      lab.nextFrame=now+100;
+      for(int y=0;y<SCREEN_H;y+=mainCanvasRenderHeight) {
+        stripRenderActive=mainCanvasRenderHeight<SCREEN_H;
+        stripRenderY=y;
+        applyRenderViewport(canvas);
+        lab.draw(canvas,knock.ready());
+        canvas.resetViewport();stripRenderActive=false;
+        sendRows(canvas.getPointer(),y,min(mainCanvasRenderHeight,SCREEN_H-y));
+      }
+    }
+    delay(1);
+    return;
+  }
   updateClock(now);
   bool buttonDown = false;
   for (auto& key : keys) {
@@ -7380,13 +7432,26 @@ void loop() {
     if (key.pin == VOLUME_DOWN_BUTTON_PIN) nextTankPreset();
     else startAutoFeedSprinkle(aquariumNowMs);
   }
-  auto action = knock.poll(buttonDown);
-  if (action == VoxKnock::Action::Style) {
+  SoundActions::Event event=SoundActions::None;
+  auto action = settling ? VoxKnock::Action::None : knock.poll(buttonDown, [&](const int32_t pcm[][2]) {
+    lab.process(pcm);
+    auto detected=gestures.tick(lab.d);
+    if(detected!=SoundActions::None) event=detected;
+  });
+  if(event==SoundActions::Theme) {
     tankStyle = static_cast<TankArt::Style>((tankStyle + 1) % TankArt::Count);
     markSettingsDirty();
-    Serial.printf("5 knocks: style %u\n", unsigned(tankStyle));
-  } else if (action == VoxKnock::Action::Preset) {
-    nextTankPreset();
+    Serial.printf("Blow: style %u\n", unsigned(tankStyle));
+  } else if(event==SoundActions::AddFish) {
+    if(fishTargetCount<MAX_FISH) {
+      ++fishTargetCount;
+      applyFishPopulation();
+      Fish& newcomer=fishPool[fishTargetCount-1];
+      newcomer.x=SCREEN_W*.5f-newcomer.visualWidth*.5f;
+      newcomer.y=frand(40,100);
+      markSettingsDirty();
+    }
+    Serial.printf("Whistle: fish %d\n",fishTargetCount);
   } else if (action == VoxKnock::Action::Feed && !autoFeedSprinkleActive) {
     Serial.println("2 knocks: feed");
     startAutoFeedSprinkle(aquariumNowMs);

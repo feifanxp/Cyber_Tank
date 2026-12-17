@@ -61,13 +61,27 @@ class VoxKnock {
     return false;
   }
 
-  Action poll(bool buttonDown) {
+  void reset() {
+    sequence.reset(); age=hold=quiet=0; warm=100; floorLevel=12;
+  }
+  bool ready() const { return rx!=nullptr; }
+  template<class Consumer> void drain(Consumer consume) {
+    if(!rx) return;
+    static int32_t pcm[160][2];
+    for(int n=0;n<12;n++) {
+      size_t bytes=0;
+      if(i2s_channel_read(rx,pcm,sizeof pcm,&bytes,0)!=ESP_OK || bytes!=sizeof pcm) break;
+      consume(pcm);
+    }
+  }
+  template<class Consumer> Action poll(bool buttonDown, Consumer consume) {
     if (!rx) return Action::None;
     static int32_t pcm[160][2];
     if (buttonDown) { sequence.reset(); age = 0; hold = 40; }
     for (int n = 0; n < 12; ++n) {
       size_t bytes = 0;
       if (i2s_channel_read(rx, pcm, sizeof(pcm), &bytes, 0) != ESP_OK || bytes != sizeof(pcm)) break;
+      consume(pcm);
       int level = 0;
       for (int ch = 0; ch < 2; ++ch) {
         int lo = 32767, hi = -32768;
