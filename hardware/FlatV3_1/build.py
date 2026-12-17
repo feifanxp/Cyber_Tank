@@ -1,0 +1,122 @@
+# /// script
+# dependencies = ["manifold3d", "trimesh", "numpy", "pillow", "scipy"]
+# ///
+from pathlib import Path
+import manifold3d as m
+import trimesh as tr
+import numpy as np
+from PIL import Image, ImageDraw
+
+out=Path(__file__).resolve().parent
+W,D=68,52
+pcb_z=20.4
+M=m.Manifold
+def box(w,d,z,h,x=0,y=0,r=0):
+    s=m.CrossSection.square((w-2*r,d-2*r),True)
+    if r: s=s.offset(r,m.JoinType.Round,2,48)
+    return s.extrude(h).translate((x,y,z))
+def pin(x,y,z,d,h): return M.cylinder(h,d/2,-1,48).translate((x,y,z))
+def mesh(obj):
+    a=obj.to_mesh()
+    return tr.Trimesh(a.vert_properties[:,:3],a.tri_verts)
+def save(name,obj):
+    t=mesh(obj)
+    t.apply_translation([0,0,-t.bounds[0,2]])
+    t.export(out/(name+'.stl'))
+    a=tr.load(out/(name+'.stl'))
+    bodies=len(obj.decompose())
+    print(name,a.extents,a.is_volume,bodies)
+    assert a.is_volume and bodies==1 and a.body_count==1
+
+def read_part(path):
+    a=tr.load(path)
+    return M(m.Mesh(a.vertices.astype('float32'),a.faces.astype('uint32')))
+v23=out.parent/'FlatV2_3'
+body=read_part(v23/'03_Duet.stl')
+lid=read_part(v23/'02_Lid.stl').translate((0,0,20.8))
+glass=box(30,30,25,30)
+width=54
+front=-16.8
+rear=25.8
+ceiling=61
+thick=3
+# Y/Z outline with concentric bend radii, chamfered lip and flared bonding foot.
+def arc(y,z,r,a,b):
+    return [(y+r*np.cos(t),z+r*np.sin(t)) for t in np.linspace(np.radians(a),np.radians(b),29)]
+cy,cz=rear-9,ceiling-6
+pts=[(18.5,25),(rear,25)]+arc(cy,cz,9,0,90)+[(front+.6,64),(front,63.4),(front,61.6),(front+.6,61)]+arc(cy,cz,6,90,0)+[(rear-thick,30.5),(18.5,26.2)]
+hood=m.CrossSection([np.array(pts)]).extrude(width).translate((0,0,-width/2)).rotate((90,0,90))
+hood=hood^box(width,rear-front,24,42,0,(front+rear)/2,4.6)
+assert np.allclose(hood.bounding_box(),[-27,front,25,27,rear,64])
+for part in (body,lid,glass,box(35,35,0,28),box(30,30,0,55)):
+    assert (hood^part).volume()<1e-6
+# Front-face sight lines between 0 and 60 degrees, including the upper edge.
+assert ceiling-55 > (-15-front)*np.tan(np.radians(60))
+from parts import export
+# Horizontal feed with glass bottom 4.5 above seat, then straight down.
+for sweep in [box(30,90,29.5,30,0,-30),box(30,30,25,34.5)]:
+    assert ((lid+hood)^sweep).volume()<1e-5
+unit=lid+hood
+save('02_Integrated',unit)
+assert abs(unit.volume()-lid.volume()-hood.volume())<.001
+export(out/'02_Duet.3mf', [('Lid - Ivory','#FFF3DC',mesh(lid.translate((0,0,-20.8)))),('Shade - Charcoal','#293239',mesh(hood.translate((0,0,-20.8))))])
+
+def render(items,az,el,centre,scale):
+    az,el=np.radians([az,el]); c,s=np.cos(az),np.sin(az)
+    u=np.array([c,-s,0]); v=np.array([s,c,0])*np.sin(el)+[0,0,np.cos(el)]
+    R=np.stack([u,-v,np.cross(u,v)]).T
+    n=1360; img=np.full((n,n,3),[172,196,192],dtype=np.uint8); depth=np.full((n,n),-1e8)
+    for obj,color in items:
+        t=mesh(obj); points=(t.vertices-centre)@R*scale+[n/2,n/2,0]
+        for face,normal in zip(t.faces,t.face_normals):
+            if normal@R[:,2]<1e-7: continue
+            p=points[face]; (x,y,z),(a,b,d),(e,f,g)=p[0],p[1]-p[0],p[2]-p[0]
+            x0,y0=np.maximum(0,p.min(0)[:2].astype(int)); x1,y1=np.minimum(n,p.max(0)[:2].astype(int)+1)
+            if x1<=x0 or y1<=y0: continue
+            Y,X=np.ogrid[y0:y1,x0:x1]; det=a*f-b*e
+            if abs(det)<1e-8: continue
+            l=((X-x)*f-(Y-y)*e)/det; k=((Y-y)*a-(X-x)*b)/det
+            Z=z+l*d+k*g; buf=depth[y0:y1,x0:x1]; mask=(l>=-1e-6)&(k>=-1e-6)&(k+l<=1.000001)&(Z>buf)
+            buf[mask]=Z[mask]; shade=.63+.47*(normal@[-.6,-.46,.65])
+            img[y0:y1,x0:x1][mask]=np.clip(np.array(color)*shade,0,255)
+    if el<.3:
+        # Illustrative pixel scene, clipped by the actual visible prism surfaces.
+        yy,xx=np.where((img[:,:,1]>img[:,:,0]*1.55)&(img[:,:,0]>5))
+        pos=(np.stack([xx-n/2,yy-n/2,depth[yy,xx]],1)@R.T)/scale+centre
+        x,y,z=pos.T
+        u=np.where(y<-14.98,x,-y)
+        edge=np.sort(abs(pos-[0,0,40]),axis=1)[:,1]
+        colors=np.stack([14+.5*(z-25),38+1.1*(z-25),52+1.3*(z-25)],1)
+        colors+=np.exp(-((u-.38*z+25)/2.5)**2)[:,None]*17
+        for i in range(15):
+            h=3+2*np.cos(i*2)+1.8*np.sin(i*4)
+            blade=(abs(u-(-13+i*1.9+.55*np.sin(z*1.3+i)))<.12)&(z<26+h)
+            colors[blade]=[83,202,158]
+        for cx,cz,k,col in [(-4,42,1,[255,154,91]),(6,36,-.72,[255,218,143]),(7,47,.55,[142,220,238])]:
+            a=(u-cx)/k;b=(z-cz)/abs(k)
+            fish=(a*a/11+b*b/4<1)|((a>-5.5)&(a<-2.35)&(abs(b)<(-a-2.35)*.75))
+            colors[fish]=col
+            colors[fish&(abs(a+.65)<.45)]=[255,234,190]
+            colors[(a-1.85)**2+(b-.4)**2<.17]=[15,25,38]
+            for i in range(3):
+                colors[abs(np.hypot(a-4-i*.7,b-1-i*1.6)-.35)<.09]=[180,245,244]
+        colors[y> -14.98]*=.58
+        colors+=np.clip((edge-14.65)/.35,0,1)[:,None]*147
+        img[yy,xx]=colors.clip(0,255).astype('uint8')
+    from scipy.ndimage import gaussian_filter
+    mask=depth>-1e6
+    occ=np.zeros_like(depth)
+    for radius in [3,9,18,37]:
+        for i in range(8):
+            theta=i*np.pi/4
+            diff=np.roll(depth,(round(radius*np.cos(theta)),round(radius*np.sin(theta))),(0,1))-depth
+            occ+=np.clip(diff/radius-.42,0,1)*.045
+    shade=1-gaussian_filter(occ,1.2)
+    shade[~mask]=1-.32*gaussian_filter(np.roll(mask.astype(float),(22,27),(0,1)),26)[~mask]
+    return Image.fromarray((img*shade[:,:,None]).astype('uint8')).resize((720,720),Image.Resampling.LANCZOS)
+cream=(255,244,220)
+ink=(55,67,74)
+assembly=[(body,cream),(lid,cream),(hood,ink),(glass,(76,137,148))]
+a=render(assembly,-32,12,[0,0,30],14)
+b=render([(lid,cream),(hood,ink)],42,19,[0,0,39],14)
+canvas=Image.new('RGB',(1440,720));canvas.paste(a);canvas.paste(b,(720,0));canvas.save(out/'preview.png')

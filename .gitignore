@@ -1,0 +1,8 @@
+# Local upstream checkout (snapshot under firmware/)
+/ASCII-Aquarium/
+.DS_Store
+__pycache__/
+*.pyc
+result.json
+.env
+.env.*

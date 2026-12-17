@@ -1,0 +1,26 @@
+#pragma once
+#define USER_SETUP_INFO "AI VOX ESP32-S3 ST7789 240x240"
+#define ST7789_DRIVER
+#define TFT_WIDTH 240
+#define TFT_HEIGHT 240
+#define TFT_RGB_ORDER TFT_RGB
+#define TFT_INVERSION_ON
+#define TFT_MISO -1
+#define TFT_SPI_MODE SPI_MODE0
+#define DISABLE_ALL_LIBRARY_WARNINGS
+#define TFT_MOSI 17
+#define TFT_SCLK 16
+#define TFT_CS 15
+#define TFT_DC 12
+#define TFT_RST 21
+#define TFT_BL 11
+#define USE_FSPI_PORT
+#define SPI_FREQUENCY 20000000
+#define LOAD_GLCD
+#define LOAD_FONT2
+#define LOAD_FONT4
+#define LOAD_FONT6
+#define LOAD_FONT7
+#define LOAD_FONT8
+#define LOAD_GFXFF
+#define SMOOTH_FONT
