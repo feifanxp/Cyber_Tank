@@ -28,3 +28,15 @@ bash firmware/AI_VOX/build.sh
 ## 上游来源
 
 [firmware/ASCII-Aquarium](firmware/ASCII-Aquarium/) 保存了 [POWER-PILL/ASCII-Aquarium 的 ea7d01b 快照](https://github.com/POWER-PILL/ASCII-Aquarium/tree/ea7d01b33e04c1af5149996f84414aa44f9c0e38)，含原版源码、说明和预编译固件。AI VOX 请使用本项目的 [AI_VOX.ino](firmware/AI_VOX/AI_VOX.ino)。
+
+## 交互与主题
+
+敲击麦克风会按敲击次数识别操作。识别窗口会等待半秒，避免四下操作抢先触发。
+
+- **敲 2 下**，投食
+- **敲 4 下**，切换当前主题的背景或预置
+- **敲 5 下**，切换主题
+
+主题顺序为 `ASCII Classic`、`Neon Matrix`、`Tropical Reef`、`Deep Abyss`。经典主题沿用原有背景循环。点阵主题、热带主题和深海主题各自提供 3 组配色预置。主题和预置会保存到设备，下次启动继续使用。
+
+![主题预览](doc/concepts/presets.png)

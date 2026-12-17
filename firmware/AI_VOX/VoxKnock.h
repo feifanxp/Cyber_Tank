@@ -1,13 +1,13 @@
 #pragma once
+#include "KnockSequence.h"
 #include <driver/i2s_std.h>
 
 class VoxKnock {
  public:
-  enum class Action { None, Feed, Background };
+  using Action = KnockSequence::Action;
 
  private:
-  static constexpr int gapWindows = 50;  // 500 ms between confirmed knocks
-  int count = 0, remaining = 0;
+  KnockSequence sequence;
   i2s_chan_handle_t rx = nullptr;
   float floorLevel = 12;
   int warm = 100, hold = 0, age = 0, crest = 0, quiet = 0;
@@ -64,7 +64,7 @@ class VoxKnock {
   Action poll(bool buttonDown) {
     if (!rx) return Action::None;
     static int32_t pcm[160][2];
-    if (buttonDown) { count = remaining = age = 0; hold = 40; }
+    if (buttonDown) { sequence.reset(); age = 0; hold = 40; }
     for (int n = 0; n < 12; ++n) {
       size_t bytes = 0;
       if (i2s_channel_read(rx, pcm, sizeof(pcm), &bytes, 0) != ESP_OK || bytes != sizeof(pcm)) break;
@@ -78,17 +78,8 @@ class VoxKnock {
         }
         if (hi - lo > level) level = hi - lo;
       }
-      if (detect(level)) {
-        remaining = gapWindows;
-        if (++count == 5) return Action::Background;
-        // Ignore extra knocks until the group ends.
-        if (count > 5) count = 5;
-      } else if (remaining && --remaining == 0) {
-        // A double knock may still be the start of a five-knock group.
-        bool feed = count == 2;
-        count = 0;
-        if (feed) return Action::Feed;
-      }
+      Action action = sequence.tick(detect(level));
+      if (action != Action::None) return action;
     }
     return Action::None;
   }

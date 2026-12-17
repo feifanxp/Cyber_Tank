@@ -10,6 +10,7 @@
 #include <TFT_eSPI.h>
 #include "VoxDisplay.h"
 #include "VoxKnock.h"
+#include "TankArt.h"
 static VoxKnock knock;
 #include <WiFi.h>
 #include <time.h>
@@ -1289,6 +1290,9 @@ bool eventsPanelOpen = false;
 bool creaturesPanelOpen = false;
 SettingsTab activeSettingsTab = SETTINGS_TAB_TANK;
 BackgroundStyle backgroundStyle = DEFAULT_BACKGROUND_STYLE;
+TankArt::Style tankStyle = TankArt::Classic;
+uint8_t tankPreset[TankArt::Count] = {};
+const char* const presetKeys[] = {"", "matrix_p", "reef_p", "abyss_p"};
 uint16_t backgroundGradientColor = DEFAULT_BACKGROUND_GRADIENT_COLOR;
 bool backgroundRainbowEnabled = false;
 uint16_t backgroundRainbowColor = DEFAULT_BACKGROUND_GRADIENT_COLOR;
@@ -2428,6 +2432,17 @@ void cycleBackgroundStyle(int delta) {
   markSettingsDirty();
 }
 
+void nextTankPreset() {
+  if (tankStyle == TankArt::Classic) {
+    cycleBackgroundStyle(1);
+  } else {
+    tankPreset[tankStyle] = (tankPreset[tankStyle] + 1) % TankArt::presets;
+    markSettingsDirty();
+  }
+  Serial.printf("Style %u, preset %d\n", unsigned(tankStyle),
+                tankStyle == TankArt::Classic ? backgroundCycleIndex(backgroundStyle) : tankPreset[tankStyle]);
+}
+
 void setBackgroundGradientColor(uint16_t color) {
   backgroundGradientColor = color;
   backgroundRainbowEnabled = false;
@@ -3111,6 +3126,8 @@ static bool pixelFlowerGeometryDirty = true;
 void savePersistentState() {
   prefs.begin("ascii-aq", false);
   prefs.putUChar("ver", 15);
+  prefs.putUChar("tank_style", tankStyle);
+  for (int i = 1; i < TankArt::Count; ++i) prefs.putUChar(presetKeys[i], tankPreset[i]);
   prefs.putInt("fish", fishTargetCount);
   prefs.putInt("bubbles", bubbleTargetCount);
   prefs.putInt("oct_freq", octopusFrequency);
@@ -3175,6 +3192,9 @@ void loadPersistentState() {
 
   prefs.begin("ascii-aq", true);
   uint8_t version = prefs.getUChar("ver", 0);
+  tankStyle = static_cast<TankArt::Style>(prefs.getUChar("tank_style", 0) % TankArt::Count);
+  for (int i = 1; i < TankArt::Count; ++i)
+    tankPreset[i] = prefs.getUChar(presetKeys[i], 0) % TankArt::presets;
   bool migratedSpawnDefaults = false;
   if (version != 0) {
     fishTargetCount = prefs.getInt("fish", DEFAULT_FISH);
@@ -3830,12 +3850,14 @@ void updateBubbles(float dt) {
 }
 
 int closestFlakeForFish(const Fish& f, float maxDist) {
+  const float fx = tankStyle == TankArt::Classic ? f.x : f.x + f.visualWidth*.5f;
+  const float fy = tankStyle == TankArt::Classic ? f.y : f.y + FISH_CENTER_Y_OFFSET;
   int best = -1;
   float bestD2 = maxDist * maxDist;
   for (int i = 0; i < MAX_FLAKES; i++) {
     if (!flakes[i].active) continue;
-    float dx = flakes[i].x - f.x;
-    float dy = flakes[i].y - f.y;
+    float dx = flakes[i].x - fx;
+    float dy = flakes[i].y - fy;
     float d2 = dx * dx + dy * dy;
     if (d2 < bestD2) {
       bestD2 = d2;
@@ -4166,15 +4188,15 @@ void updateFish(float dt) {
     // Feed-seeking behavior
     int fi = closestFlakeForFish(f, 140.0f);
     if (fi >= 0) {
-      float dx = flakes[fi].x - f.x;
-      float dy = flakes[fi].y - f.y;
+      float dx = flakes[fi].x - (tankStyle == TankArt::Classic ? f.x : fCenterX);
+      float dy = flakes[fi].y - (tankStyle == TankArt::Classic ? f.y : fCenterY);
       float d = sqrtf(dx * dx + dy * dy) + 0.0001f;
       f.vx += (dx / d) * 0.95f * dt;
       f.vy += (dy / d) * 0.95f * dt;
       if (d < 8.0f) flakes[fi].active = false;  // "eat"
     }
 
-    if (fishAvoidanceEnabled()) {
+    if (tankStyle == TankArt::Classic && fishAvoidanceEnabled()) {
       steerFishAwayFromOctopus(f, fCenterX, fCenterY, dt);
       steerFishAwayFromSeahorse(f, fCenterX, fCenterY, dt);
       steerFishAwayFromSnail(f, fCenterX, fCenterY, dt);
@@ -4205,7 +4227,7 @@ void updateFish(float dt) {
     float fishSpeed = f.speed + sinf(t * 3.2f + f.phase) * 4.0f;
     f.x += f.vx * fishSpeed * dt;
     f.y += f.vy * fishSpeed * dt;
-    if (fishAvoidanceEnabled()) {
+    if (tankStyle == TankArt::Classic && fishAvoidanceEnabled()) {
       keepFishOutsideOctopus(f);
       keepFishOutsideSeahorse(f);
       keepFishOutsideSnail(f);
@@ -6040,24 +6062,49 @@ void serviceCaptureAfterDraw(TFT_eSprite& s) {
   saveNextCaptureFrame(s, true, false);
 }
 
+void drawTankArt(TFT_eSprite& s, float t, bool background) {
+  using namespace TankArt;
+  const Palette& p = colors[tankStyle - 1][tankPreset[tankStyle]];
+  if (background) water(s, tankStyle, p, t);
+  else clearRenderSurface(s);
+  drawAsciiClockBackground(s);
+  for (int i = 0; i < activeBubbleLimit(); ++i) {
+    const Bubble& b = bubbles[i];
+    if (!b.active) continue;
+    if (tankStyle == Matrix) dot(s, int(b.x)/4*4, int(b.y)/4*4, p.bright);
+    else s.drawCircle(int(b.x), int(b.y), 1+i%3, rgb(mix(p.bottom,p.bright,155)));
+  }
+  for (int i = 0; i < activeFishLimit(); ++i) {
+    const Fish& f = fishPool[i];
+    if (f.active) swimmer(s, tankStyle, p, int(f.x + f.visualWidth*.5f),
+                          int(f.y + FISH_CENTER_Y_OFFSET), f.vx < 0 ? -1 : 1, i, 5*t + f.phase);
+  }
+  if (tankStyle == Abyss) for (int i = 0; i < 3; ++i) medusa(s, p, t, i);
+  for (const Flake& f : flakes) if (f.active) s.fillRect(int(f.x)-1, int(f.y)-1, 3, 3, rgb(0xffed91));
+}
+
 void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBackgroundLayer = true,
                      bool drawCaptureUi = true) {
   float tSec = aquariumTimeSec();
-  if (drawBackgroundLayer) {
-    drawBackground(s, tSec);
+  if (tankStyle != TankArt::Classic) {
+    drawTankArt(s, tSec, drawBackgroundLayer);
   } else {
-    clearRenderSurface(s);
+    if (drawBackgroundLayer) {
+      drawBackground(s, tSec);
+    } else {
+      clearRenderSurface(s);
+    }
+    drawAsciiClockBackground(s);
+    drawSnail(s);
+    drawSeaweed(s, tSec);
+    drawBubbles(s);
+    drawFlakes(s);
+    drawFish(s);
+    drawJellyfish(s);
+    if (SQUID_ENABLED) drawSquid(s);
+    drawOctopus(s);
+    drawSeahorse(s);
   }
-  drawAsciiClockBackground(s);
-  drawSnail(s);
-  drawSeaweed(s, tSec);
-  drawBubbles(s);
-  drawFlakes(s);
-  drawFish(s);
-  drawJellyfish(s);
-  if (SQUID_ENABLED) drawSquid(s);
-  drawOctopus(s);
-  drawSeahorse(s);
   drawClock(s);
   drawHud(s);
   drawSettingsPanel(s);
@@ -7330,13 +7377,16 @@ void loop() {
     bool pressed = key.pressed(now);
     buttonDown |= key.raw || key.stable;
     if (!pressed) continue;
-    if (key.pin == VOLUME_DOWN_BUTTON_PIN) cycleBackgroundStyle(1);
+    if (key.pin == VOLUME_DOWN_BUTTON_PIN) nextTankPreset();
     else startAutoFeedSprinkle(aquariumNowMs);
   }
   auto action = knock.poll(buttonDown);
-  if (action == VoxKnock::Action::Background) {
-    Serial.println("5 knocks: next background");
-    cycleBackgroundStyle(1);
+  if (action == VoxKnock::Action::Style) {
+    tankStyle = static_cast<TankArt::Style>((tankStyle + 1) % TankArt::Count);
+    markSettingsDirty();
+    Serial.printf("5 knocks: style %u\n", unsigned(tankStyle));
+  } else if (action == VoxKnock::Action::Preset) {
+    nextTankPreset();
   } else if (action == VoxKnock::Action::Feed && !autoFeedSprinkleActive) {
     Serial.println("2 knocks: feed");
     startAutoFeedSprinkle(aquariumNowMs);
