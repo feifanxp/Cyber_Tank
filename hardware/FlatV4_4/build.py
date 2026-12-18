@@ -43,7 +43,7 @@ body+=(outer-box(57.2,49,-1,25,r=3.6))-box(52,60,-1,25)
 body-=box(10,14,-1,1.8,-30,0,1)
 usb=box(9.7,12,0,6,0,0,1.5).rotate((0,90,0)).translate((-33,-4,20.15))
 body-=usb
-pilot=1.65
+pilot=2.10
 # Clear the left auxiliary connector housing without breaking the outside skin.
 body-=box(2,14,13,9,-28,8)
 base=read_part(v41/'02_Lid.stl').translate((0,0,20.8))
@@ -165,8 +165,8 @@ b=render([(unit,cream)],64,19,[0,0,40],14)
 canvas=Image.new('RGB',(1440,720));canvas.paste(a);canvas.paste(b,(720,0));canvas.save(out/'preview.png')
 # Alternate orientation: continuous C-shaped paths, rear face on bed.
 save('02_BackDown',unit.rotate((-90,0,0)))
-coupon=box(34,10,0,1.6,r=2)-pin(-14,0,-1,2,3)
-for x,d in zip((-9,0,9),(1.6,1.65,1.75)):
+coupon=box(46,10,0,1.6,r=2)-pin(-20,0,-1,2,3)
+for x,d in zip((-13,-4,5,14),(1.9,2.0,2.1,2.2)):
     coupon+=pin(x,0,1,5.6,9)
     coupon-=pin(x,0,1.6,d,10)
 save('Test_PCB_Hole',coupon)
@@ -175,4 +175,4 @@ for x in (-25,25):
     for y in (-17,17):
         alt+=pin(x,y,11.9,2.5,8.5)
         alt-=pin(x,y,12,1.6,10)
-save('03_Duet_D1.60',alt)
+save('03_Duet_D2.10',body)
