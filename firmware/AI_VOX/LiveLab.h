@@ -41,7 +41,7 @@ struct LiveLab {
     snprintf(buf,sizeof(buf),"Low %d%%   Tone %d%%",int(d.low*100),int(d.tone*100));s.drawString(buf,10,143,2);
     snprintf(buf,sizeof(buf),"Hits %d    Poly %d/100",d.hits,d.poly);s.drawString(buf,10,166,2);
     s.drawFastHLine(10,193,220,0x31e8);s.setTextColor(0x47df);
-    s.drawString(d.ticks<=151?"Keep quiet ...":"Shake to return",10,205,2);
+    s.drawString(d.ticks<=151?"Keep quiet ...":"5 knocks to return",10,205,2);
     if(ready) Serial.printf("LAB %s rms=%.1f floor=%.1f hz=%d hits=%d\n",names[d.label],d.rms,d.floor,d.hz,d.hits);
   }
 };

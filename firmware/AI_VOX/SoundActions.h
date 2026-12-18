@@ -1,30 +1,35 @@
 #pragma once
 #include "Detector.h"
 
-// One update per 20 ms spectrum. Keep the latch through brief classification gaps.
+// One update per 20 ms spectrum. Wind classification is bursty on an enclosed mic,
+// so retain accumulated wind evidence across short VOICE/UNKNOWN classification gaps.
 struct SoundActions {
-  enum Event { None, AddFish, Theme };
+  enum Event { None, AddFish, Color };
   int windFrames=0, gap=0, release=0;
-  bool latched=false;
+  Event latched=None;
   Event tick(const Detector& d) {
     if (d.ticks<=150 || d.ticks%2) return None;
     if (latched) {
-      release=(d.wind || d.pure || d.label==Detector::Blow || d.label==Detector::Whistle)?0:release+1;
-      if(release>=25) latched=false;
+      const bool sustained=latched==Color ? d.label==Detector::Blow : d.label==Detector::Whistle;
+      // Ignore raw single-frame spectral candidates. Require half a second without
+      // the confirmed event class before another gesture can fire.
+      release=sustained?0:release+1;
+      if(release>=25) { latched=None; release=0; }
       return None;
     }
     if(d.label==Detector::Whistle) return fire(AddFish);
-    // Include the classifier's initial 9 wind frames. Gaps don't earn time.
-    if(d.wind && !d.hold) {
+
+    if(d.wind>=3 && !d.hold) {
       gap=0;
-      if(++windFrames>100 && d.label==Detector::Blow) return fire(Theme);
-    } else if(++gap>4 || d.label==Detector::Voice || d.label==Detector::Knock) {
+      if(++windFrames>100 && d.label==Detector::Blow) return fire(Color);
+    } else if(++gap>10 || d.label==Detector::Knock || d.label==Detector::Whistle) {
       windFrames=0;
+      gap=0;
     }
     return None;
   }
   Event fire(Event event) {
-    latched=true;release=windFrames=gap=0;
+    latched=event;release=windFrames=gap=0;
     return event;
   }
 };

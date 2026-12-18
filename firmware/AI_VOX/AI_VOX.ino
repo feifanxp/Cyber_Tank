@@ -20,7 +20,7 @@ static LiveLab lab;
 static Shake shake;
 static bool labMode=false;
 static uint32_t shakeAt=0;
-static volatile bool shakePending=false;
+static portMUX_TYPE shakeLock=portMUX_INITIALIZER_UNLOCKED;
 #include <WiFi.h>
 #include <time.h>
 
@@ -450,7 +450,7 @@ enum LightScheduleDimmingMode {
 };
 
 // ------------------------------ Aquarium Controls ----------------------------
-static const int MIN_FISH = 6;
+static const int MIN_FISH = 0;
 static const int MAX_FISH = 36;
 static const int DEFAULT_FISH = 16;
 
@@ -4264,6 +4264,7 @@ bool timeReached(unsigned long now, unsigned long target) {
 }
 
 void startAutoFeedSprinkle(unsigned long now) {
+  if (!fishTargetCount) return;
   autoFeedSprinkleActive = true;
   autoFeedSprinkleLeftToRight = (random(100) < 50);
   autoFeedSprinkleDropped = 0;
@@ -6088,7 +6089,7 @@ void drawTankArt(TFT_eSprite& s, float t, bool background) {
     if (f.active) swimmer(s, tankStyle, p, int(f.x + f.visualWidth*.5f),
                           int(f.y + FISH_CENTER_Y_OFFSET), f.vx < 0 ? -1 : 1, i, 5*t + f.phase);
   }
-  if (tankStyle == Abyss) for (int i = 0; i < 3; ++i) medusa(s, p, t, i);
+  if (fishTargetCount && tankStyle == Abyss) for (int i = 0; i < 3; ++i) medusa(s, p, t, i);
   for (const Flake& f : flakes) if (f.active) s.fillRect(int(f.x)-1, int(f.y)-1, 3, 3, rgb(0xffed91));
 }
 
@@ -6104,15 +6105,17 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
       clearRenderSurface(s);
     }
     drawAsciiClockBackground(s);
-    drawSnail(s);
+    if (fishTargetCount) drawSnail(s);
     drawSeaweed(s, tSec);
     drawBubbles(s);
-    drawFlakes(s);
-    drawFish(s);
-    drawJellyfish(s);
-    if (SQUID_ENABLED) drawSquid(s);
-    drawOctopus(s);
-    drawSeahorse(s);
+    if (fishTargetCount) {
+      drawFlakes(s);
+      drawFish(s);
+      drawJellyfish(s);
+      if (SQUID_ENABLED) drawSquid(s);
+      drawOctopus(s);
+      drawSeahorse(s);
+    }
   }
   drawClock(s);
   drawHud(s);
@@ -7306,7 +7309,9 @@ void processTouch() {
 
 // ------------------------------ Setup / Loop ---------------------------------
 static void onTilt() {
-  if(shake.edge(millis())) shakePending=true;
+  portENTER_CRITICAL_ISR(&shakeLock);
+  shake.edge(millis());
+  portEXIT_CRITICAL_ISR(&shakeLock);
 }
 
 void setup() {
@@ -7387,61 +7392,82 @@ void loop() {
   aquariumNowMs += aquariumStepMs;
   float dt = aquariumStepMs * 0.001f;
 
-  if(shakePending) {
-    shakePending=false;
+  portENTER_CRITICAL(&shakeLock);
+  const auto motion=shake.poll(millis());
+  const bool shaking=shake.moving();
+  portEXIT_CRITICAL(&shakeLock);
+  if(motion!=Shake::Disabled && (!labMode || motion==Shake::ToggleLab)) {
     shakeAt=now;
     knock.reset();
     gestures = {};
     lab.d.wind=lab.d.pure=0;
-    if(Shake::binding==Shake::ToggleLab) {
+    if(motion==Shake::ClearTank) {
+      fishTargetCount=0;
+      applyFishPopulation();
+      autoFeedSprinkleActive=false;
+      for(auto& flake:flakes) flake.active=false;
+      octopus.active=seahorse.active=snail.active=jellyfish.active=squid.active=false;
+      markSettingsDirty();
+      Serial.println("Long shake: tank cleared");
+    } else if(motion==Shake::ToggleLab) {
       labMode=!labMode;
       if(labMode) lab.reset();
       Serial.println(labMode?"MODE LAB":"MODE TANK");
-    } else if(Shake::binding==Shake::NextStyle) {
+    } else if(motion==Shake::NextStyle) {
       tankStyle=static_cast<TankArt::Style>((tankStyle+1)%TankArt::Count);
       markSettingsDirty();
-    } else if(Shake::binding==Shake::NextPreset) nextTankPreset();
-    else if(Shake::binding==Shake::Feed) startAutoFeedSprinkle(now);
+    } else if(motion==Shake::NextPreset) nextTankPreset();
+    else if(motion==Shake::Feed) startAutoFeedSprinkle(now);
   }
-  const bool settling=now-shakeAt<650;
-  if(labMode || settling) {
-    knock.drain([&](const int32_t pcm[][2]) { if(labMode && !settling) lab.process(pcm); });
-  }
-  if(labMode) {
-    serviceSettingsPersistence(now);
-    if(spriteReady && (int32_t)(now-lab.nextFrame)>=0) {
-      lab.nextFrame=now+100;
-      for(int y=0;y<SCREEN_H;y+=mainCanvasRenderHeight) {
-        stripRenderActive=mainCanvasRenderHeight<SCREEN_H;
-        stripRenderY=y;
-        applyRenderViewport(canvas);
-        lab.draw(canvas,knock.ready());
-        canvas.resetViewport();stripRenderActive=false;
-        sendRows(canvas.getPointer(),y,min(mainCanvasRenderHeight,SCREEN_H-y));
-      }
-    }
-    delay(1);
-    return;
-  }
-  updateClock(now);
+  const bool settling=(!labMode && shaking) || now-shakeAt<650;
+  if(settling) knock.drain([](const int32_t (*)[2]) {});
+  if(!labMode) updateClock(now);
   bool buttonDown = false;
   for (auto& key : keys) {
     bool pressed = key.pressed(now);
     buttonDown |= key.raw || key.stable;
-    if (!pressed) continue;
+    if (!pressed || labMode) continue;
     if (key.pin == VOLUME_DOWN_BUTTON_PIN) nextTankPreset();
     else startAutoFeedSprinkle(aquariumNowMs);
   }
   SoundActions::Event event=SoundActions::None;
   auto action = settling ? VoxKnock::Action::None : knock.poll(buttonDown, [&](const int32_t pcm[][2]) {
     lab.process(pcm);
+    if(labMode) return;
     auto detected=gestures.tick(lab.d);
     if(detected!=SoundActions::None) event=detected;
   });
-  if(event==SoundActions::Theme) {
-    tankStyle = static_cast<TankArt::Style>((tankStyle + 1) % TankArt::Count);
-    markSettingsDirty();
-    Serial.printf("Blow: style %u\n", unsigned(tankStyle));
+  if(action==VoxKnock::Action::ToggleLab) {
+    // Keep the five-hit sequence saturated until the tapping stops.
+    labMode=!labMode;
+    gestures={};
+    lab.reset();
+    Serial.println(labMode?"MODE LAB":"MODE TANK");
+    return;
+  }
+  if(labMode) {
+    serviceSettingsPersistence(now);
+    if(spriteReady && (int32_t)(now-lab.nextFrame)>=0) {
+      lab.nextFrame=now+100;
+      if (g_panel) ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel, !displayFlip180, displayFlip180));
+      for(int y=0;y<SCREEN_H;y+=mainCanvasRenderHeight) {
+        stripRenderActive=mainCanvasRenderHeight<SCREEN_H;
+        stripRenderY=y;
+        applyRenderViewport(canvas);
+        canvas.setRotation(2);
+        lab.draw(canvas,knock.ready());
+        canvas.setRotation(0);
+        canvas.resetViewport();stripRenderActive=false;
+        sendRows(canvas.getPointer(),y,min(mainCanvasRenderHeight,SCREEN_H-y));
+      }
+      if (g_panel) ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel, displayFlip180, displayFlip180));
+    }
+    delay(1);
+    return;
+  }
+  if(event==SoundActions::Color) {
+    nextTankPreset();
+    Serial.printf("Blow: preset %d\n", tankStyle == TankArt::Classic ? backgroundCycleIndex(backgroundStyle) : tankPreset[tankStyle]);
   } else if(event==SoundActions::AddFish) {
     if(fishTargetCount<MAX_FISH) {
       ++fishTargetCount;
@@ -7464,13 +7490,15 @@ void loop() {
   serviceAutoFeed(aquariumNowMs);
   updateFlakes(dt);
   updateBubbles(dt);
-  updateFish(dt);
-  updateOctopus(aquariumNowMs, dt);
-  updateSeahorse(aquariumNowMs, dt);
-  updateSnail(aquariumNowMs, dt);
-  updateJellyfish(aquariumNowMs, dt);
-  if (SQUID_ENABLED) updateSquid(aquariumNowMs, dt);
-  if (fishAvoidanceEnabled()) keepVisitorsSeparated();
+  if (fishTargetCount) {
+    updateFish(dt);
+    updateOctopus(aquariumNowMs, dt);
+    updateSeahorse(aquariumNowMs, dt);
+    updateSnail(aquariumNowMs, dt);
+    updateJellyfish(aquariumNowMs, dt);
+    if (SQUID_ENABLED) updateSquid(aquariumNowMs, dt);
+    if (fishAvoidanceEnabled()) keepVisitorsSeparated();
+  }
   renderFrame();
 
   frameCount++;

@@ -4,9 +4,9 @@
 using Action = KnockSequence::Action;
 int main() {
   KnockSequence sequence;
-  for (int n : {1,2,3,4,5,6,9,4,2}) {
+  for (int n : {1,2,3,4,5,6,9,5,5,4,2}) {
     for (int i=1; i<=n; ++i) {
-      assert(sequence.tick(true) == Action::None);
+      assert(sequence.tick(true) == (i==5 ? Action::ToggleLab : Action::None));
       for (int j=0; j<49; ++j) assert(sequence.tick(false)==Action::None);
     }
     assert(sequence.tick(false)==(n==2 ? Action::Feed : Action::None));
