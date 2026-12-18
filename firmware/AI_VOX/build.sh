@@ -9,4 +9,14 @@ fi
 echo '277a05b523f839e37309fc4de4dfcf0910d4eb0895b7335d10f4940aaf8e17fc  .deps/tft.zip' | shasum -a 256 -c -
 unzip -qo .deps/tft.zip -d .deps
 cp User_Setup.h ".deps/$lib/User_Setup.h"
-arduino-cli compile --fqbn esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc --library "$PWD/.deps/$lib" --output-dir "$PWD/build" .
+# Use the codec driver from the board manufacturer's Arduino demo.
+if [ ! -f .deps/vox3.zip ]; then
+  curl -fsSL https://github.com/nulllaborg/esp32s3-audio-board/releases/download/V1.0.0.0/ai-vox3_arduino_test_demo.zip -o .deps/vox3.zip
+fi
+echo '3dc199825774153bf2eb2fc0e759affa263aa67ba82c13f72a249b44ff19ef4d  .deps/vox3.zip' | shasum -a 256 -c -
+unzip -joq .deps/vox3.zip es8311_test/es8311.{c,h} es8311_test/es8311_reg.h -d .deps/ES8311
+# The demo frees only the wrapper. Detach the device before releasing the bus.
+sed -i.bak '/^void es8311_delete(es8311_handle_t dev) {/a\
+  i2c_master_bus_rm_device(((es8311_dev_t *)dev)->i2c_dev_handle);
+' .deps/ES8311/es8311.c
+arduino-cli compile --library "$PWD/.deps/ES8311" --fqbn esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc --library "$PWD/.deps/$lib" --output-dir "$PWD/build" .

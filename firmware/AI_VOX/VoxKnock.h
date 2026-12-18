@@ -1,6 +1,7 @@
 #pragma once
 #include "KnockSequence.h"
 #include <driver/i2s_std.h>
+#include <es8311.h>
 
 class VoxKnock {
  public:
@@ -9,6 +10,29 @@ class VoxKnock {
  private:
   KnockSequence sequence;
   i2s_chan_handle_t rx = nullptr;
+  // AI-VOX3: analog microphone via ES8311. Start MCLK before programming the ADC.
+  bool initMic() {
+    i2c_master_bus_config_t busCfg = {};
+    busCfg.i2c_port = I2C_NUM_1;
+    busCfg.sda_io_num = GPIO_NUM_13;
+    busCfg.scl_io_num = GPIO_NUM_12;
+    busCfg.clk_source = I2C_CLK_SRC_DEFAULT;
+    busCfg.glitch_ignore_cnt = 7;
+    busCfg.flags.enable_internal_pullup = true;
+    i2c_master_bus_handle_t bus = nullptr;
+    if (i2c_new_master_bus(&busCfg, &bus) != ESP_OK) return false;
+    auto codec = es8311_create(bus, ES8311_ADDRRES_0);
+    es8311_clock_config_t clk = {};
+    clk.mclk_from_mclk_pin = true;
+    clk.mclk_frequency = 16000 * 256;
+    clk.sample_frequency = 16000;
+    bool ok = codec && es8311_init(codec, &clk, ES8311_RESOLUTION_32, ES8311_RESOLUTION_32) == ESP_OK &&
+              es8311_microphone_config(codec, false) == ESP_OK &&
+              es8311_microphone_gain_set(codec, ES8311_MIC_GAIN_12DB) == ESP_OK;
+    if (codec) es8311_delete(codec);
+    i2c_del_master_bus(bus);
+    return ok;
+  }
   float floorLevel = 12;
   int warm = 100, hold = 0, age = 0, crest = 0, quiet = 0;
 
@@ -50,12 +74,15 @@ class VoxKnock {
     i2s_std_config_t cfg = {};
     cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000);
     cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
-    cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
-    cfg.gpio_cfg.bclk = GPIO_NUM_5;
-    cfg.gpio_cfg.ws = GPIO_NUM_2;
-    cfg.gpio_cfg.din = GPIO_NUM_4;
+    cfg.gpio_cfg.mclk = GPIO_NUM_11;
+    cfg.gpio_cfg.bclk = GPIO_NUM_10;
+    cfg.gpio_cfg.ws = GPIO_NUM_8;
+    cfg.gpio_cfg.din = GPIO_NUM_9;
     cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
-    if (i2s_channel_init_std_mode(rx, &cfg) == ESP_OK && i2s_channel_enable(rx) == ESP_OK) return true;
+    if (i2s_channel_init_std_mode(rx, &cfg) == ESP_OK && i2s_channel_enable(rx) == ESP_OK) {
+      if (initMic()) return true;
+      i2s_channel_disable(rx);
+    }
     i2s_del_channel(rx);
     rx = nullptr;
     return false;

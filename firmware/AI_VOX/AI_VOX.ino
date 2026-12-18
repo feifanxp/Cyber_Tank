@@ -11,6 +11,8 @@
 #include "VoxDisplay.h"
 #include "VoxKnock.h"
 #include "TankArt.h"
+#include "BleSchool.h"
+#include "Nameplate.h"
 #include "Shake.h"
 #include "LiveLab.h"
 static VoxKnock knock;
@@ -27,18 +29,18 @@ static portMUX_TYPE shakeLock=portMUX_INITIALIZER_UNLOCKED;
 /*
   ASCII Aquarium for AI VOX ESP32-S3
   Display: ST7789 240x240 with TFT_eSPI
-  Controls: BOOT, GPIO40, GPIO42
+  Controls: BOOT, GPIO46, GPIO45
 
 */
 
 /** Shown run label in HUD title (must match line-1 banner when you release builds). */
 static constexpr const char* kSketchVersionLabel = "v2.39";
 
-static constexpr const char* kBoardProfileName = "AI VOX ST7789 240x240";
+static constexpr const char* kBoardProfileName = "AI VOX3 ST7789 240x240";
 
 // ------------------------------ AI VOX controls -----------------------------
-static const int VOLUME_UP_BUTTON_PIN = 40;
-static const int VOLUME_DOWN_BUTTON_PIN = 42;
+static const int VOLUME_UP_BUTTON_PIN = 46;
+static const int VOLUME_DOWN_BUTTON_PIN = 45;
 
 // ------------------------------ Button / capture ----------------------------
 static const int BOOT_BUTTON_PIN = 0;
@@ -59,17 +61,17 @@ struct VoxKey {
   }
 };
 VoxKey keys[] = {{BOOT_BUTTON_PIN}, {VOLUME_UP_BUTTON_PIN}, {VOLUME_DOWN_BUTTON_PIN}};
-static const int TFT_BACKLIGHT_PIN = 11;
+static const int TFT_BACKLIGHT_PIN = TFT_BL;
 static const int AMBIENT_LED_RED_PIN = -1;
 static const int AMBIENT_LED_GREEN_PIN = -1;
 static const int AMBIENT_LED_BLUE_PIN = -1;
 static const bool AMBIENT_LED_ACTIVE_LOW = false;
 static const uint32_t BACKLIGHT_PWM_FREQ = 12000;
 static const uint8_t BACKLIGHT_PWM_BITS = 8;
-static const int AQUARIUM_TFT_CS_PIN = 15;
-static const int AQUARIUM_TFT_SCK_PIN = 16;
+static const int AQUARIUM_TFT_CS_PIN = TFT_CS;
+static const int AQUARIUM_TFT_SCK_PIN = TFT_SCLK;
 static const int AQUARIUM_TFT_MISO_PIN = -1;
-static const int AQUARIUM_TFT_MOSI_PIN = 17;
+static const int AQUARIUM_TFT_MOSI_PIN = TFT_MOSI;
 static const int SD_CS_PIN = -1;
 static const int SD_SCK_PIN = -1;
 static const int SD_MISO_PIN = -1;
@@ -1264,7 +1266,12 @@ TFT_eSprite clockFlipSprite = TFT_eSprite(&tft);
 
 Preferences prefs;
 
-Fish fishPool[MAX_FISH_POOL];
+Fish manualFish[MAX_FISH_POOL];
+Fish radioFish[RadioFish::limit];
+uint8_t radioSize[RadioFish::limit];
+int radioCount=0;
+Nameplate radioLabels[RadioFish::top];
+Fish* fishPool=manualFish;
 Flake flakes[MAX_FLAKES];
 Bubble bubbles[MAX_BUBBLES];
 Octopus octopus;
@@ -1787,7 +1794,7 @@ int fishVisualWidth(const Fish& f) {
 }
 
 inline int activeFishLimit() {
-  return clampVal(fishTargetCount, 0, MAX_FISH_POOL);
+  return tankStyle==TankArt::Classic ? radioCount : clampVal(fishTargetCount, 0, MAX_FISH_POOL);
 }
 
 inline int activeBubbleLimit() {
@@ -3756,8 +3763,8 @@ void applyFishPopulation() {
   fishTargetCount = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
   for (int i = 0; i < MAX_FISH_POOL; i++) {
     bool shouldBeActive = (i < fishTargetCount);
-    if (shouldBeActive && !fishPool[i].active) activateFish(fishPool[i], true);
-    if (!shouldBeActive && fishPool[i].active) fishPool[i].active = false;
+    if (shouldBeActive && !manualFish[i].active) activateFish(manualFish[i], true);
+    if (!shouldBeActive && manualFish[i].active) manualFish[i].active = false;
   }
 }
 
@@ -3809,12 +3816,47 @@ void spreadInitialFishLayout() {
 }
 
 void respawnFishPopulation() {
+  if(tankStyle==TankArt::Classic){spreadInitialFishLayout();return;}
   fishTargetCount = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
   int fishCount = activeFishLimit();
   for (int i = 0; i < MAX_FISH_POOL; ++i) {
     activateFish(fishPool[i], i < fishCount);
   }
   spreadInitialFishLayout();
+}
+
+// Fixed-width mirrored ASCII silhouettes, ordered by received strength.
+static const char* const radioGlyphs[][2]={
+  {"<><", "><>"}, {"<o><", "><o>"}, {"<o)><", "><(o>"},
+  {"<o))><", "><((o>"}, {"<o))><", "><((o>"}, {"<o))))><", "><((((o>"}
+};
+void applyRadioSchool(const RadioFish::Ranking& results) {
+  RadioFish::SchoolColors colors(results);
+  int named=0,vendors=0;
+  for(auto& label:radioLabels) label={};
+  for(int i=0;i<results.count;i++) {
+    if(i<RadioFish::top) {
+      if(radioLabels[i].assign(results.entries[i].name)) ++named;
+      else if(radioLabels[i].length) ++vendors;
+    }
+    Fish& f=radioFish[i];
+    const int size=RadioFish::sizeFor(results.entries[i].rssi);
+    radioSize[i]=size;
+    if(!f.active) activateFish(f,true);
+    f.displayColor=colors.color(results.entries[i]);
+    refreshFishRenderColor(f);
+    f.visualWidth=strlen(radioGlyphs[size][0])*6*(size>=4?2:1);
+    if(i>=radioCount) f.x=frand(0,SCREEN_W-f.visualWidth);
+  }
+  for(int i=results.count;i<radioCount;i++) radioFish[i].active=false;
+  radioCount=results.count;
+  Serial.printf("BLE fish: %d/%d seen=%d%s names=%d vendors=%d",radioCount,RadioFish::limit,results.total,results.overflow?"+":"",named,vendors);
+  Serial.printf(" iHealth=%d",colors.iHealthCount);
+  for(const auto& g:colors.groups) if(g.devices) {
+    if(g.id==RadioFish::iHealthGroup) Serial.printf(" iHealth@%d",g.slot);
+    else Serial.printf(" %04X:%d@%d",unsigned(g.id),g.devices,g.slot);
+  }
+  Serial.println();
 }
 
 void resetBubble(Bubble& b, bool spreadOut) {
@@ -4120,8 +4162,8 @@ void keepFishOutsideSquid(Fish& f) {
 void updateFish(float dt) {
   const float t = aquariumTimeSec();
   int fishCount = activeFishLimit();
-  float centerX[MAX_FISH_POOL];
-  float centerY[MAX_FISH_POOL];
+  float centerX[RadioFish::limit+MAX_FISH_POOL];
+  float centerY[RadioFish::limit+MAX_FISH_POOL];
   for (int i = 0; i < fishCount; ++i) {
     Fish& f = fishPool[i];
     if (!f.active) continue;
@@ -4264,7 +4306,7 @@ bool timeReached(unsigned long now, unsigned long target) {
 }
 
 void startAutoFeedSprinkle(unsigned long now) {
-  if (!fishTargetCount) return;
+  if (!activeFishLimit()) return;
   autoFeedSprinkleActive = true;
   autoFeedSprinkleLeftToRight = (random(100) < 50);
   autoFeedSprinkleDropped = 0;
@@ -4727,12 +4769,13 @@ void drawFish(TFT_eSprite& s) {
   static const float waveStepSin = sinf(FISH_SWIM_WAVE_SPACING);
   static const float waveStepCos = cosf(FISH_SWIM_WAVE_SPACING);
   int fishCount = activeFishLimit();
-  for (int i = 0; i < fishCount; i++) {
+  for (int i = fishCount-1; i >= 0; --i) {
     Fish& f = fishPool[i];
     if (!f.active) continue;
-    const char* txt = fishGlyphDrawing(f);
-    const int16_t* glyphOffsets = fishGlyphOffsets(f);
-    uint8_t len = fishGlyphLength(f);
+    const int size=radioSize[i];
+    const int scale=size>=4?2:1;
+    const char* txt=radioGlyphs[size][f.vx>=0];
+    const int len=strlen(txt);
     float waveAngle = waveBase + f.phase;
     float wave = sinf(waveAngle);
     float waveCos = cosf(waveAngle);
@@ -4740,14 +4783,47 @@ void drawFish(TFT_eSprite& s) {
     for (uint8_t c = 0; c < len; ++c) {
       if (txt[c] != ' ') {
         float yOffset = wave * FISH_SWIM_WAVE_AMPLITUDE;
-        int charX = (int)f.x + glyphOffsets[c];
+        int charX = (int)f.x + 6*scale*c;
         int charY = (int)f.y + (int)(yOffset + ((yOffset >= 0.0f) ? 0.5f : -0.5f));
-        s.drawChar((uint16_t)txt[c], charX, charY);
+        s.drawChar(charX, charY+(scale==1?4:0), (uint16_t)txt[c], f.renderColor, f.renderColor, scale);
       }
 
       float nextWave = wave * waveStepCos + waveCos * waveStepSin;
       waveCos = waveCos * waveStepCos - wave * waveStepSin;
       wave = nextWave;
+    }
+  }
+}
+
+void drawRadioLabels(TFT_eSprite& s) {
+  struct Box {int x,y,w;} used[RadioFish::top];
+  int count=0;
+  for(int i=0;i<RadioFish::top && i<radioCount;i++) {
+    const Fish& f=radioFish[i];
+    const int head=int(f.x)+(f.vx>=0?f.visualWidth-4:4);
+    const auto& label=radioLabels[i];
+    if(!f.active || !label.length || head<0 || head>=SCREEN_W) continue;
+    int w=label.width+4;
+    int x=clampVal(head-w/2,0,SCREEN_W-w);
+    int y=max(0,int(f.y)-16);
+    for(int candidate : {y,y-15,y-30,int(f.y)+18,int(f.y)+33}) {
+      if(candidate<0 || candidate+14>SCREEN_H) continue;
+      bool free=true;
+      for(int j=0;j<count;j++) {
+        const Box& b=used[j];
+        if(x<b.x+b.w && x+w>b.x && abs(candidate-b.y)<15) free=false;
+      }
+      if(free){y=candidate;break;}
+    }
+    used[count++]={x,y,w};
+    s.fillRect(x,y,w,14,0x0843);
+    int right=x+w-3;
+    for(int k=0;k<label.length;k++) {
+      const auto* glyph=label.glyphs[k];
+      int advance=glyph[0]<128?6:12;
+      for(int row=0;row<12;row++) for(int col=0;col<advance;col++)
+        if(glyph[1+row] & (0x800>>col)) s.drawPixel(right-col,y+1+row,i==0?TFT_YELLOW:TFT_WHITE);
+      right-=advance;
     }
   }
 }
@@ -5147,7 +5223,9 @@ void drawHud(TFT_eSprite& s) {
 
   char line[64];
   int visibleFish = activeFishLimit();
-  if (visibleFish == fishTargetCount) {
+  if (tankStyle==TankArt::Classic) {
+    snprintf(line,sizeof(line),"BLE:%d/%d  FPS:%2.1f",radioCount,RadioFish::limit,fps);
+  } else if (visibleFish == fishTargetCount) {
     snprintf(line, sizeof(line), "Fish:%d  FPS:%2.1f", fishTargetCount, fps);
   } else {
     snprintf(line, sizeof(line), "Fish:%d/%d  FPS:%2.1f", visibleFish, fishTargetCount, fps);
@@ -5999,7 +6077,7 @@ void drawSettingsPanel(TFT_eSprite& s) {
 
   char buf[24];
   if (activeSettingsTab == SETTINGS_TAB_TANK) {
-    snprintf(buf, sizeof(buf), "%d", fishTargetCount);
+    snprintf(buf, sizeof(buf), "%d", activeFishLimit());
     drawSettingRow(s, SETTINGS_ROW_START_Y, "Fish Population", buf);
 
     snprintf(buf, sizeof(buf), "%d", bubbleTargetCount);
@@ -6105,16 +6183,17 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
       clearRenderSurface(s);
     }
     drawAsciiClockBackground(s);
-    if (fishTargetCount) drawSnail(s);
+    if (activeFishLimit()) drawSnail(s);
     drawSeaweed(s, tSec);
     drawBubbles(s);
-    if (fishTargetCount) {
+    if (activeFishLimit()) {
       drawFlakes(s);
       drawFish(s);
       drawJellyfish(s);
       if (SQUID_ENABLED) drawSquid(s);
       drawOctopus(s);
       drawSeahorse(s);
+      drawRadioLabels(s);
     }
   }
   drawClock(s);
@@ -7095,6 +7174,7 @@ void processTouch() {
 
     if (activeSettingsTab == SETTINGS_TAB_TANK) {
       // Fish pop -/+
+      if(tankStyle==TankArt::Classic && y>=SETTINGS_ROW_START_Y && y<SETTINGS_ROW_START_Y+SETTINGS_BUTTON_H) return;
       if (inside(x, y, SETTINGS_MINUS_X, SETTINGS_ROW_START_Y, SETTINGS_BUTTON_W, SETTINGS_BUTTON_H)) {
         fishTargetCount -= 1;
         applyFishPopulation();
@@ -7315,6 +7395,7 @@ static void onTilt() {
 }
 
 void setup() {
+  rgbLedWrite(41, 0, 0, 0);  // Clear the AI-VOX3 WS2812B before display and audio startup.
   Serial.begin(115200);
   delay(500);
   Serial.printf("AI VOX reset=%d\n", (int)esp_reset_reason());
@@ -7368,6 +7449,7 @@ void setup() {
   initFishGlyphMetrics();
   applyFishPopulation();
   spreadInitialFishLayout();
+  fishPool=tankStyle==TankArt::Classic?radioFish:manualFish;
   applyBubblePopulation(true);
 
   // Dry contact ONLY: GPIO6 to GND. Never connect to 5V.
@@ -7402,8 +7484,15 @@ void loop() {
     gestures = {};
     lab.d.wind=lab.d.pure=0;
     if(motion==Shake::ClearTank) {
-      fishTargetCount=0;
-      applyFishPopulation();
+      if(tankStyle==TankArt::Classic) {
+        for(auto& f:radioFish) f.active=false;
+        for(auto& label:radioLabels) label={};
+        radioCount=0;
+        RadioFish::clearUntilNextScan(now);
+      } else {
+        fishTargetCount=0;
+        applyFishPopulation();
+      }
       autoFeedSprinkleActive=false;
       for(auto& flake:flakes) flake.active=false;
       octopus.active=seahorse.active=snail.active=jellyfish.active=squid.active=false;
@@ -7419,6 +7508,8 @@ void loop() {
     } else if(motion==Shake::NextPreset) nextTankPreset();
     else if(motion==Shake::Feed) startAutoFeedSprinkle(now);
   }
+  fishPool=tankStyle==TankArt::Classic?radioFish:manualFish;
+  RadioFish::service(now,!labMode && tankStyle==TankArt::Classic,applyRadioSchool);
   const bool settling=(!labMode && shaking) || now-shakeAt<650;
   if(settling) knock.drain([](const int32_t (*)[2]) {});
   if(!labMode) updateClock(now);
@@ -7468,7 +7559,7 @@ void loop() {
   if(event==SoundActions::Color) {
     nextTankPreset();
     Serial.printf("Blow: preset %d\n", tankStyle == TankArt::Classic ? backgroundCycleIndex(backgroundStyle) : tankPreset[tankStyle]);
-  } else if(event==SoundActions::AddFish) {
+  } else if(event==SoundActions::AddFish && tankStyle!=TankArt::Classic) {
     if(fishTargetCount<MAX_FISH) {
       ++fishTargetCount;
       applyFishPopulation();
@@ -7490,7 +7581,7 @@ void loop() {
   serviceAutoFeed(aquariumNowMs);
   updateFlakes(dt);
   updateBubbles(dt);
-  if (fishTargetCount) {
+  if (activeFishLimit()) {
     updateFish(dt);
     updateOctopus(aquariumNowMs, dt);
     updateSeahorse(aquariumNowMs, dt);
