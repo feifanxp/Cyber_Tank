@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <WebSocketsClient.h>
 #include <cJSON.h>
 #include "TankRoots.h"
@@ -15,6 +16,25 @@ Preferences storage;
 QueueHandle_t commands, replies;
 WebSocketsClient ws;
 char id[13];
+std::atomic<bool> cloudOnline{false};
+bool networkStarted=false;
+const char* netStatus() {
+  if(!wifiEnabled || !wifiSsid[0]) return "NO WIFI SET";
+  if(WiFi.status()!=WL_CONNECTED) return wifiConnectionFailed?"WIFI FAILED":"WIFI CONNECT";
+  if(!link.port) return "WIFI ONLY";
+  if(!networkStarted) return "WSS TASK ERR";
+  if(time(nullptr)<1700000000) return "WIFI OK / NTP";
+  return cloudOnline ? "CLOUD ONLINE" : "WIFI OK / WSS";
+}
+void report() {
+  static String previous;
+  static uint32_t last=0;
+  const char* state=netStatus();
+  if(previous==state && millis()-last<10000) return;
+  previous=state; last=millis();
+  Serial.printf("NET %s | remote=%d wifi=%d heap=%u largest=%u\n",state,link.port!=0,
+                int(WiFi.status()),ESP.getFreeHeap(),ESP.getMaxAllocHeap());
+}
 bool enabled(Input flag) { return policy.inputs & flag; }
 uint8_t next(uint8_t current) {
   do current=(current+1)%4; while (!(policy.themes & (1<<current)));
@@ -28,11 +48,14 @@ int number(cJSON* obj,const char* key,int maxValue) {
   return cJSON_IsNumber(v) && v->valuedouble==v->valueint && v->valueint>=0 && v->valueint<=maxValue ? v->valueint : -1;
 }
 void event(WStype_t type,uint8_t* payload,size_t len) {
+  if(type==WStype_DISCONNECTED) { cloudOnline=false; Serial.println("NET WSS disconnected"); }
+  if(type==WStype_CONNECTED) Serial.println("NET WSS connected");
   if(type!=WStype_TEXT || len>512) return;
   auto m=cJSON_ParseWithLength((char*)payload,len);
   const char* op=text(m,"type");
   int rev=number(m,"revision",INT_MAX), themes=number(m,"themes",15), inputs=number(m,"inputs",255);
   if(op && !strcmp(op,"config") && rev>0 && themes>0 && inputs>=0) {
+    cloudOnline=true;
     Command cmd{rev,{uint8_t(themes),uint8_t(inputs)}};
     xQueueOverwrite(commands,&cmd);
   }
@@ -70,7 +93,7 @@ void begin() {
   startWifiConnect(wifiSsid,wifiPass,false);
   if(!link.port) return;
   commands=xQueueCreate(1,sizeof(Command)); replies=xQueueCreate(1,sizeof(int));
-  if(commands && replies) xTaskCreate(network,"tank-wss",14336,nullptr,1,nullptr);
+  if(commands && replies) networkStarted=xTaskCreate(network,"tank-wss",14336,nullptr,1,nullptr)==pdPASS;
 }
 bool provision(cJSON* m) {
   auto device=text(m,"id"), ssid=text(m,"ssid"), pass=text(m,"pass"), host=text(m,"host"), token=text(m,"token");

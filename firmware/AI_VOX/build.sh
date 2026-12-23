@@ -24,4 +24,13 @@ if [ ! -f .deps/ws.zip ]; then
 fi
 echo '15068e07936f50bcbdde7f507abf0f9698789a8a2e4eeacc02b75df64fc9e263  .deps/ws.zip' | shasum -a 256 -c -
 unzip -qo .deps/ws.zip -d .deps
+# Bound slow TLS handshakes and log only diagnostic codes (never request headers).
+sed -i.bak '
+/_client.ssl->setCACert(_CA_cert);/a\
+                _client.ssl->setHandshakeTimeout(15);
+/^            connectFailedCb();/i\
+            if (_client.ssl) { char msg[128]={}; int code=_client.ssl->lastError(msg,sizeof msg); Serial.printf("NET TLS err=%d %s\\n",code,msg); }
+/client->cCode = headerLine->substring/a\
+            Serial.printf("NET WS HTTP %d\\n",client->cCode);
+' .deps/WebSockets-2.7.1/src/WebSocketsClient.cpp
 arduino-cli compile --library "$PWD/.deps/WebSockets-2.7.1" --library "$PWD/.deps/ES8311" --fqbn esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc --library "$PWD/.deps/$lib" --output-dir "$PWD/build" .

@@ -33,8 +33,10 @@ $('#login').onsubmit = async event => {
     event.target.reset();
     event.target.hidden = true;
     notice('');
-    if (setup) $('#wifi').hidden = false;
-    else render(devices);
+    if (setup) {
+      $('#wifi').hidden = false;
+      notice('管理员验证通过，请点击「写入并联网」完成绑定。');
+    } else render(devices);
   } catch (error) { notice(error.message); }
 };
 
@@ -44,10 +46,19 @@ const inputs = ['轻敲两下 · 投食','轻敲三下 · 加鱼','轻敲五下 
 function switches(names, mask, group) {
   return names.map((name,i) => `<label class="row">${name}<input type="checkbox" name="${group}" value="${1<<i}" ${mask & (1<<i) ? 'checked' : ''}></label>`).join('');
 }
+function updateStatus(card,d) {
+  const badge=card.querySelector('.tag');
+  badge.classList.toggle('online',d.online);
+  badge.textContent = d.online ? '云端在线' : d.generation ? '云端离线' : d.binding==='expired' ? '绑定已过期' : '等待首次上线';
+  const config=d.generation ? `版本 ${d.revision} · ${d.applied===d.revision?'已应用':'等待设备确认'}` : '';
+  const binding=d.binding==='expired' ? '未在 10 分钟内激活，请重新配网并绑定。' :
+    d.binding==='pending' ? `已签发绑定凭证，等待鱼缸连接。${new Date(d.bindingExpires*1000).toLocaleTimeString()} 前有效。` : '';
+  card.querySelector('p').textContent=[config,binding].filter(Boolean).join(' · ');
+}
 function render(devices) {
   $('#welcome').hidden = devices.length > 0;
   $('#intro').textContent = '还没有绑定的鱼缸';
-  $('#description').textContent = '用蓝牙 为第一台鱼缸配网，设备上线后就可以在这里管理。';
+  $('#description').textContent = '仅写入 Wi-Fi 不会添加设备。请在本站蓝牙配网时勾选「绑定远程管理」，验证管理员密钥后再次点击「写入并联网」。';
   $('#add').hidden = $('#refresh').hidden = false;
   $('#devices').replaceChildren();
   for (const d of devices) {
@@ -57,20 +68,33 @@ function render(devices) {
       <h3>启用主题</h3>${switches(themes,d.themes,'themes')}
       <h3>交互方式</h3>${switches(inputs,d.inputs,'inputs')}
       <div class="actions"><button class="save">保存配置</button><button class="danger">解绑</button></div><p role="status"></p>`;
-    card.querySelector('h2').textContent = d.id;
-    const mask = name => [...card.querySelectorAll(`input[name=${name}]:checked`)].reduce((a,b)=>a|Number(b.value),0);
+    card.dataset.id=d.id;
+    card.dataset.bound=d.generation?'yes':'no';
+    card.querySelector('h2').textContent = `CyberTank-${d.id.slice(0,4)}`;
+    card.querySelector('h2').title=d.id;
     const feedback = card.querySelector('[role=status]');
-    card.querySelector('.save').onclick = async event => {
-      if (!mask('themes')) return feedback.textContent = '请至少保留一个主题。';
-      event.target.disabled = true;
-      try {
-        const {revision} = await api('/'+d.id,'PUT',{themes:mask('themes'),inputs:mask('inputs'),revision:d.revision});
-        d.revision = revision;
-        card.querySelector('p').textContent = `版本 ${revision} · 等待设备确认`;
-        feedback.textContent = d.online ? '已保存，刷新可查看应用状态。' : '已保存，设备上线后自动同步。';
-      } catch(error) { feedback.textContent = error.message; }
-      finally { event.target.disabled = false; }
-    };
+    updateStatus(card,d);
+    if (!d.generation) {
+      card.querySelectorAll('h3,.row,.save').forEach(el=>el.remove());
+      const retry=document.createElement('a');
+      retry.href='setup.html'; retry.className='button'; retry.textContent='重新配网';
+      card.querySelector('.danger').before(retry);
+      card.querySelector('.danger').textContent='取消绑定';
+    } else {
+      const mask = name => [...card.querySelectorAll(`input[name=${name}]:checked`)].reduce((a,b)=>a|Number(b.value),0);
+      card.querySelector('.save').onclick = async event => {
+        if (!mask('themes')) return feedback.textContent = '请至少保留一个主题。';
+        event.target.disabled = true;
+        try {
+          const {revision} = await api('/'+d.id,'PUT',{themes:mask('themes'),inputs:mask('inputs'),revision:d.revision});
+          d.revision = revision;
+          card.querySelectorAll('input').forEach(x=>x.defaultChecked=x.checked);
+          card.querySelector('p').textContent = `版本 ${revision} · 等待设备确认`;
+          feedback.textContent = d.online ? '配置已保存。' : '已保存，设备上线后自动同步。';
+        } catch(error) { feedback.textContent = error.message; }
+        finally { event.target.disabled = false; }
+      };
+    }
     card.querySelector('.danger').onclick = async () => {
       if (!confirm(`确认解绑 ${d.id}？再次使用需要重新配网。`)) return;
       try {
@@ -255,6 +279,29 @@ if (local) {
     notice('');
     try { render(await api()); } catch(error) { notice(error.message); }
   };
+  // Update connection state without resetting unsaved switches on other cards.
+  let polling=false;
+  setInterval(async()=>{
+    if (document.hidden || !key || polling || !$('#login').hidden) return;
+    polling=true;
+    try {
+      const list=await api();
+      const cards=[...document.querySelectorAll('#devices article')];
+      const current=new Map(list.map(d=>[d.id,d]));
+      const dirty=cards.some(c=>[...c.querySelectorAll('input')].some(x=>x.checked!==x.defaultChecked));
+      const changed=list.length!==cards.length || cards.some(c=>!current.has(c.dataset.id) ||
+        c.dataset.bound!==(current.get(c.dataset.id).generation?'yes':'no'));
+      if (changed && !dirty) render(list);
+      else {
+        if (changed) notice('设备列表有变化，保存当前编辑后请刷新。');
+        for (const card of cards) {
+          const state=current.get(card.dataset.id);
+          if (state) updateStatus(card,state);
+        }
+      }
+    } catch(error) { notice(error.message); }
+    finally { polling=false; }
+  },5000);
   if (key) $('#refresh').click();
   else $('#login').hidden = false;
 }

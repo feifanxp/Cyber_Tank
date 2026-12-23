@@ -1,0 +1,12 @@
+{
+  "name": "cyber-tank-fishtank",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "fishtank.jie4ma.xyz", "custom_domain": true }],
+  "assets": { "directory": "./public", "binding": "ASSETS", "html_handling": "none", "run_worker_first": true },
+  "durable_objects": { "bindings": [{ "name": "FLEET", "class_name": "Fleet" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Fleet"] }],
+  "ratelimits": [{"name":"LOGIN_LIMIT","namespace_id":"9601","simple":{"limit":30,"period":60}}]
+}

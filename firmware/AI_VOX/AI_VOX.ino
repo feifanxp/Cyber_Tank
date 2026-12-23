@@ -11,7 +11,8 @@
 #include "VoxDisplay.h"
 #include "VoxKnock.h"
 #include "TankArt.h"
-#include "BleSchool.h"
+#include "RadioFish.h"
+#include <BLEDevice.h>
 #include "Nameplate.h"
 #include "Shake.h"
 #include "Adxl345.h"
@@ -6253,6 +6254,7 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
   drawLightSchedulePanel(s);
   drawAmbientColorPanel(s);
   drawWifiPanel(s);
+  drawNetworkIndicator(s);
   if (captureEnabledForSurface) serviceCaptureAfterDraw(s);
   if (drawCaptureUi) {
     drawCapturePanel(s);
@@ -7440,6 +7442,18 @@ static void onTilt() {
 #include "TankRemote.h"
 #include "TankBle.h"
 
+void drawNetworkIndicator(TFT_eSprite& s) {
+  if(!wifiEnabled) return;
+  const bool online=TankRemote::cloudOnline && WiFi.status()==WL_CONNECTED;
+  const uint16_t ink=online?0x47df:(WiFi.status()==WL_CONNECTED?0xfda4:0xf986);
+  s.fillCircle(232,7,3,ink);
+  if(millis()<60000) {
+    s.fillRect(141,1,84,13,0x0927);
+    s.setTextDatum(TL_DATUM); s.setTextColor(ink); s.setTextSize(1);
+    s.drawString(TankRemote::netStatus(),144,4,1);
+  }
+}
+
 void setup() {
   rgbLedWrite(41, 0, 0, 0);  // Clear the AI-VOX3 WS2812B before display and audio startup.
   Serial.begin(115200);
@@ -7520,6 +7534,7 @@ void setup() {
 void loop() {
   TankRemote::poll();
   serviceWifi(millis());
+  TankRemote::report();
   if(TankBle::poll()) { knock.drain([](const int32_t (*)[2]) {}); delay(5); return; }
   unsigned long now = millis();
   unsigned long elapsedMs = now - lastMs;
@@ -7590,7 +7605,7 @@ void loop() {
   }
   fishPool=manualFish;
   // BLE fish scanning is intentionally disabled. Classic uses the local fish pool.
-  RadioFish::service(now, false, applyRadioSchool);
+  // Do not allocate the inactive scanner ranking buffer; reserve SRAM for TLS.
   const bool settling=(!labMode && shaking) || now-shakeAt<650;
   if(settling) knock.drain([](const int32_t (*)[2]) {});
   if(!labMode) updateClock(now);
@@ -7628,6 +7643,8 @@ void loop() {
         applyRenderViewport(canvas);
         canvas.setRotation(2);
         lab.draw(canvas,knock.ready(),accelerometer.ready && accelerometerSampleValid,accelerometerX,accelerometerY,accelerometerZ,accelInteraction);
+        canvas.fillRect(126,5,114,19,0x0843);
+        canvas.setTextColor(0x47df); canvas.drawString(TankRemote::netStatus(),128,7,2);
         canvas.setRotation(0);
         canvas.resetViewport();stripRenderActive=false;
         sendRows(canvas.getPointer(),y,min(mainCanvasRenderHeight,SCREEN_H-y));
