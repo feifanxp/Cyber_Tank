@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>蓝牙配网 · Cyber Tank</title><link rel="stylesheet" href="./style.css"><script defer src="./app.js"></script>
+</head><body>
+<header><div class="wrap bar"><a href="index.html" class="brand"><svg viewBox="0 0 36 24" aria-hidden="true"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M0 4h4v4h4V4h6V0h13v4h5v4h4v8h-4v4h-5v4H14v-4H8v-4H4v4H0zM24 7v4h4V7zM11 8v8h4V8z"/></svg>Cyber Tank</a><nav><a href="index.html" ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H3z M9 21h6m-3-4v4"/></svg>设备管理</a><a href="setup.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l13 12-6 4V2l6 4L5 18"/></svg>蓝牙配网</a></nav></div></header>
+<main class="wrap"><div class="heading"><h1>蓝牙配网</h1><span class="tag" id="status">未连接</span></div>
+<section class="panel"><div class="art"><img src="./reef.png" alt="像素珊瑚礁中的小丑鱼"></div><div class="content">
+<ol><li aria-current="step">连接设备</li><li>配置网络</li><li>完成</li></ol>
+<form id="unlock"><h2>解锁蓝牙配网</h2><p>鱼缸通电后会自动广播，无需按键。</p>
+<label>配网密码<input type="password" required name="password" autocomplete="current-password" placeholder="输入配网密码"></label>
+<button>解锁配网 →</button></form>
+<div id="initial" hidden><div class="symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l13 12-6 4V2l6 4L5 18"/></svg></div>
+<h2>连接你的鱼缸</h2><p>选择附近的 CyberTank 设备。系统提示配对时，输入鱼缸屏幕显示的六位码即可。</p>
+<button id="connect"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l13 12-6 4V2l6 4L5 18"/></svg>搜索蓝牙设备<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
+<form id="login" hidden><label>管理员密钥<input required name="key" type="password" autocomplete="current-password" placeholder="输入服务器配置的管理密钥"></label><button>登录控制台</button><button type="button" class="light" id="back">返回网络设置</button></form>
+<form id="wifi" hidden><h2>配置 Wi-Fi</h2><label>网络名称 · 2.4 GHz<input required name="ssid" autocomplete="off" placeholder="输入 Wi-Fi 名称"></label>
+<label>网络密码<input type="password" name="pass" autocomplete="off" placeholder="开放网络可留空"></label><label class="row">绑定远程管理（需管理员密钥）<input type="checkbox" id="remote"></label>
+<p id="mode">仅更新 Wi-Fi，保留已有绑定。</p><button>写入并联网 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></form>
+<div id="result" hidden><h2 id="outcome"></h2><p id="detail"></p><a class="button" href="index.html">查看设备 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a class="again" href="setup.html">重新配网</a></div>
+<div role="status" id="notice"></div>
+<small><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/></svg>Wi-Fi 密码仅通过蓝牙写入设备，不上传服务器。</small></div></section><footer><span>AI-VOX3 &nbsp; / &nbsp; ESP32-S3</span><span>建议使用 Chrome 或 Edge</span></footer></main></body></html>

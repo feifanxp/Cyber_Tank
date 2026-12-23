@@ -14,12 +14,23 @@
 #include "BleSchool.h"
 #include "Nameplate.h"
 #include "Shake.h"
+#include "Adxl345.h"
+#include "AccelInteraction.h"
 #include "LiveLab.h"
 static VoxKnock knock;
 #include "SoundActions.h"
 static SoundActions gestures;
 static LiveLab lab;
 static Shake shake;
+static ShakeDetector shakeDetector;
+static AccelInteraction accelInteraction;
+static Adxl345 accelerometer;
+static uint32_t accelerometerSampleAt = 0;
+static int16_t accelerometerX = 0, accelerometerY = 0, accelerometerZ = 0;
+static bool accelerometerSampleValid = false;
+static uint32_t invertedSinceMs = 0;
+static bool invertedClearDone = false;
+static bool invertedGravityActive = false;
 static bool labMode=false;
 static uint32_t shakeAt=0;
 static portMUX_TYPE shakeLock=portMUX_INITIALIZER_UNLOCKED;
@@ -655,6 +666,8 @@ struct Fish {
   uint16_t displayColor;
   uint16_t renderColor;
   float depthBrightness;
+  bool fallingIn;
+  float fallVelocity;
 };
 
 struct Octopus {
@@ -1794,7 +1807,7 @@ int fishVisualWidth(const Fish& f) {
 }
 
 inline int activeFishLimit() {
-  return tankStyle==TankArt::Classic ? radioCount : clampVal(fishTargetCount, 0, MAX_FISH_POOL);
+  return clampVal(fishTargetCount, 0, MAX_FISH_POOL);
 }
 
 inline int activeBubbleLimit() {
@@ -3353,7 +3366,7 @@ const char* internetTimeStatus() {
 void ensureWifiRadioStarted() {
   if (wifiRadioStarted) return;
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
+  WiFi.setSleep(true); // Wi-Fi and the BLE peripheral share the radio.
   wifiRadioStarted = true;
 }
 
@@ -3757,6 +3770,8 @@ void activateFish(Fish& f, bool activeNow) {
   f.speed = frand(14.0f, 30.0f);
   f.phase = frand(0.0f, 6.28318f);
   f.wanderBias = frand(0.4f, 1.3f);
+  f.fallingIn = false;
+  f.fallVelocity = 0.0f;
 }
 
 void applyFishPopulation() {
@@ -3767,6 +3782,27 @@ void applyFishPopulation() {
     if (!shouldBeActive && manualFish[i].active) manualFish[i].active = false;
   }
 }
+
+void addOneFish(bool fallFromTop = false) {
+  if (fishTargetCount >= MAX_FISH) {
+    Serial.printf("Add fish ignored: tank full (%d)\n", fishTargetCount);
+    return;
+  }
+  ++fishTargetCount;
+  applyFishPopulation();
+  Fish& newcomer = fishPool[fishTargetCount - 1];
+  newcomer.x = fallFromTop
+      ? frand(12.0f, (float)SCREEN_W - newcomer.visualWidth - 12.0f)
+      : SCREEN_W * 0.5f - newcomer.visualWidth * 0.5f;
+  newcomer.y = fallFromTop ? -((float)FISH_CENTER_Y_OFFSET + 10.0f) : frand(40, 100);
+  newcomer.vx = 0.0f;
+  newcomer.vy = 0.0f;
+  newcomer.fallingIn = fallFromTop;
+  newcomer.fallVelocity = 0.0f;
+  markSettingsDirty();
+  Serial.printf("Fish added: %d\n", fishTargetCount);
+}
+
 
 bool fishSpawnClear(int fishIndex, float x, float y, float minGapX, float minGapY) {
   Fish& f = fishPool[fishIndex];
@@ -4175,6 +4211,20 @@ void updateFish(float dt) {
     Fish& f = fishPool[i];
     if (!f.active) continue;
 
+    // Newly added fish fall in from above the water before joining the school.
+    if (f.fallingIn) {
+      f.fallVelocity = fminf(f.fallVelocity + 240.0f * dt, 145.0f);
+      f.y += f.fallVelocity * dt;
+      const float landingY = (float)SEA_LEVEL_Y - FISH_CENTER_Y_OFFSET - 3.0f;
+      if (f.y >= landingY) {
+        f.y = landingY;
+        f.fallingIn = false;
+        f.vx = frand(-1.0f, 1.0f);
+        f.vy = frand(-0.25f, 0.25f);
+      }
+      continue;
+    }
+
     // Wander behavior
     float wanderX = cosf(f.phase + t * 0.9f) * 0.45f * f.wanderBias;
     float wanderY = sinf(f.phase * 1.7f + t * 0.7f) * 0.22f;
@@ -4261,9 +4311,10 @@ void updateFish(float dt) {
       f.vy += (repelY / repelCount) * FISH_AVOID_STRENGTH * dt;
     }
 
-    // Vertical edge avoidance only (horizontal uses wraparound)
-    if (f.y < 18) f.vy += 0.8f * dt;
-    if (f.y > SEA_LEVEL_Y - 8) f.vy -= 0.8f * dt;
+    // Inverted tank: gravity points toward the display top.
+    // Vertical edge avoidance only (horizontal uses wraparound).
+    if (!invertedGravityActive && f.y < 18) f.vy += 0.8f * dt;
+    if (!invertedGravityActive && f.y > SEA_LEVEL_Y - 8) f.vy -= 0.8f * dt;
 
     // Normalize velocity and apply speed
     float mag = sqrtf(f.vx * f.vx + f.vy * f.vy);
@@ -4297,7 +4348,8 @@ void updateFish(float dt) {
       f.x = SCREEN_W + wrapPad;
       refreshFishDepth(f);
     }
-    f.y = clampVal(f.y, 14.0f, (float)SEA_LEVEL_Y - 6.0f);
+    if (invertedGravityActive) f.y -= 70.0f * dt; // inverted gravity pulls fish toward screen top
+    f.y = clampVal(f.y, invertedGravityActive ? 4.0f : 14.0f, (float)SEA_LEVEL_Y - 6.0f);
   }
 }
 
@@ -4769,25 +4821,17 @@ void drawFish(TFT_eSprite& s) {
   static const float waveStepSin = sinf(FISH_SWIM_WAVE_SPACING);
   static const float waveStepCos = cosf(FISH_SWIM_WAVE_SPACING);
   int fishCount = activeFishLimit();
-  for (int i = fishCount-1; i >= 0; --i) {
+  for (int i = fishCount - 1; i >= 0; --i) {
     Fish& f = fishPool[i];
     if (!f.active) continue;
-    const int size=radioSize[i];
-    const int scale=size>=4?2:1;
-    const char* txt=radioGlyphs[size][f.vx>=0];
-    const int len=strlen(txt);
-    float waveAngle = waveBase + f.phase;
-    float wave = sinf(waveAngle);
-    float waveCos = cosf(waveAngle);
+    const char* text = fishGlyphDrawing(f);
+    float wave = sinf(waveBase + f.phase);
+    float waveCos = cosf(waveBase + f.phase);
     s.setTextColor(f.renderColor);
-    for (uint8_t c = 0; c < len; ++c) {
-      if (txt[c] != ' ') {
-        float yOffset = wave * FISH_SWIM_WAVE_AMPLITUDE;
-        int charX = (int)f.x + 6*scale*c;
-        int charY = (int)f.y + (int)(yOffset + ((yOffset >= 0.0f) ? 0.5f : -0.5f));
-        s.drawChar(charX, charY+(scale==1?4:0), (uint16_t)txt[c], f.renderColor, f.renderColor, scale);
-      }
-
+    for (uint8_t c = 0; text[c] != '\0'; ++c) {
+      float yOffset = wave * FISH_SWIM_WAVE_AMPLITUDE;
+      s.drawChar((int)f.x + 12 * c, (int)f.y + (int)(yOffset + (yOffset >= 0.0f ? 0.5f : -0.5f)),
+                 (uint16_t)text[c], f.renderColor, f.renderColor, 1);
       float nextWave = wave * waveStepCos + waveCos * waveStepSin;
       waveCos = waveCos * waveStepCos - wave * waveStepSin;
       wave = nextWave;
@@ -5224,7 +5268,7 @@ void drawHud(TFT_eSprite& s) {
   char line[64];
   int visibleFish = activeFishLimit();
   if (tankStyle==TankArt::Classic) {
-    snprintf(line,sizeof(line),"BLE:%d/%d  FPS:%2.1f",radioCount,RadioFish::limit,fps);
+    snprintf(line,sizeof(line),"Fish:%d  FPS:%2.1f",visibleFish,fps);
   } else if (visibleFish == fishTargetCount) {
     snprintf(line, sizeof(line), "Fish:%d  FPS:%2.1f", fishTargetCount, fps);
   } else {
@@ -6193,7 +6237,6 @@ void drawSceneLayers(TFT_eSprite& s, bool captureEnabledForSurface, bool drawBac
       if (SQUID_ENABLED) drawSquid(s);
       drawOctopus(s);
       drawSeahorse(s);
-      drawRadioLabels(s);
     }
   }
   drawClock(s);
@@ -7394,6 +7437,9 @@ static void onTilt() {
   portEXIT_CRITICAL_ISR(&shakeLock);
 }
 
+#include "TankRemote.h"
+#include "TankBle.h"
+
 void setup() {
   rgbLedWrite(41, 0, 0, 0);  // Clear the AI-VOX3 WS2812B before display and audio startup.
   Serial.begin(115200);
@@ -7449,13 +7495,20 @@ void setup() {
   initFishGlyphMetrics();
   applyFishPopulation();
   spreadInitialFishLayout();
-  fishPool=tankStyle==TankArt::Classic?radioFish:manualFish;
+  fishPool=manualFish;
   applyBubblePopulation(true);
 
-  // Dry contact ONLY: GPIO6 to GND. Never connect to 5V.
-  pinMode(6, INPUT_PULLUP);
-  if(Shake::binding!=Shake::Disabled) attachInterrupt(digitalPinToInterrupt(6),onTilt,CHANGE);
+  if (accelerometer.begin()) {
+    Serial.println("GY-291 ADXL345 ready on IO5/SDA, IO6/SCL");
+    accelerometerSampleAt = millis();
+  } else {
+    Serial.println("GY-291 ADXL345 unavailable: motion gestures disabled");
+  }
   Serial.println(knock.begin() ? "Knock mic ready" : "Mic unavailable: buttons only");
+  TankRemote::initStorage();
+  TankRemote::begin();
+  TankBle::begin();
+  if(!(TankRemote::policy.themes & (1<<tankStyle))) tankStyle=static_cast<TankArt::Style>(TankRemote::next(tankStyle));
   lastMs = millis();
   aquariumNowMs = lastMs;
   clockLastMinuteMs = lastMs;
@@ -7465,6 +7518,9 @@ void setup() {
 }
 
 void loop() {
+  TankRemote::poll();
+  serviceWifi(millis());
+  if(TankBle::poll()) { knock.drain([](const int32_t (*)[2]) {}); delay(5); return; }
   unsigned long now = millis();
   unsigned long elapsedMs = now - lastMs;
   lastMs = now;
@@ -7473,6 +7529,36 @@ void loop() {
   unsigned long aquariumStepMs = captureSequenceEnabled ? CAPTURE_RECORD_FRAME_MS : clampVal(elapsedMs, 1UL, 50UL);
   aquariumNowMs += aquariumStepMs;
   float dt = aquariumStepMs * 0.001f;
+
+  if (accelerometer.ready && (uint32_t)(now - accelerometerSampleAt) >= 20) {
+    accelerometerSampleAt = now;
+    if (accelerometer.readAcceleration(accelerometerX, accelerometerY, accelerometerZ)) {
+      accelerometerSampleValid = true;
+      accelInteraction.update(accelerometerX, accelerometerY, accelerometerZ, now);
+      if (TankRemote::enabled(TankRemote::ShakeStyle) && shakeDetector.update(accelerometerX, accelerometerY, accelerometerZ, now)) onTilt();
+    } else {
+      accelerometerSampleValid = false;
+    }
+  }
+
+  if (accelerometer.ready && accelerometerSampleValid) {
+    invertedGravityActive = TankRemote::enabled(TankRemote::Invert) && accelInteraction.isInverted();
+  }
+  if (invertedGravityActive) {
+    if (!invertedSinceMs) invertedSinceMs = now;
+    if (!invertedClearDone && (uint32_t)(now - invertedSinceMs) >= 3000) {
+      fishTargetCount = 0;
+      applyFishPopulation();
+      autoFeedSprinkleActive = false;
+      for (auto& flake : flakes) flake.active = false;
+      invertedClearDone = true;
+      markSettingsDirty();
+      Serial.println("Inverted for 3 seconds: all fish cleared");
+    }
+  } else {
+    invertedSinceMs = 0;
+    invertedClearDone = false;
+  }
 
   portENTER_CRITICAL(&shakeLock);
   const auto motion=shake.poll(millis());
@@ -7484,32 +7570,27 @@ void loop() {
     gestures = {};
     lab.d.wind=lab.d.pure=0;
     if(motion==Shake::ClearTank) {
-      if(tankStyle==TankArt::Classic) {
-        for(auto& f:radioFish) f.active=false;
-        for(auto& label:radioLabels) label={};
-        radioCount=0;
-        RadioFish::clearUntilNextScan(now);
-      } else {
-        fishTargetCount=0;
-        applyFishPopulation();
-      }
-      autoFeedSprinkleActive=false;
-      for(auto& flake:flakes) flake.active=false;
-      octopus.active=seahorse.active=snail.active=jellyfish.active=squid.active=false;
-      markSettingsDirty();
-      Serial.println("Long shake: tank cleared");
+      Serial.println("Long shake ignored; invert tank for 3 seconds to clear fish");
     } else if(motion==Shake::ToggleLab) {
       labMode=!labMode;
       if(labMode) lab.reset();
       Serial.println(labMode?"MODE LAB":"MODE TANK");
     } else if(motion==Shake::NextStyle) {
-      tankStyle=static_cast<TankArt::Style>((tankStyle+1)%TankArt::Count);
-      markSettingsDirty();
+      // Theme switching is allowed only when the board is lying flat in its
+      // normal orientation. Picking it up and rotating it must not trigger.
+      if (accelInteraction.isFlat() && !accelInteraction.isInverted()) {
+        tankStyle=static_cast<TankArt::Style>(TankRemote::next(tankStyle));
+        markSettingsDirty();
+        Serial.printf("Flat shake: style %u\n", unsigned(tankStyle));
+      } else {
+        Serial.println("Shake ignored: board is not flat");
+      }
     } else if(motion==Shake::NextPreset) nextTankPreset();
     else if(motion==Shake::Feed) startAutoFeedSprinkle(now);
   }
-  fishPool=tankStyle==TankArt::Classic?radioFish:manualFish;
-  RadioFish::service(now,!labMode && tankStyle==TankArt::Classic,applyRadioSchool);
+  fishPool=manualFish;
+  // BLE fish scanning is intentionally disabled. Classic uses the local fish pool.
+  RadioFish::service(now, false, applyRadioSchool);
   const bool settling=(!labMode && shaking) || now-shakeAt<650;
   if(settling) knock.drain([](const int32_t (*)[2]) {});
   if(!labMode) updateClock(now);
@@ -7517,7 +7598,7 @@ void loop() {
   for (auto& key : keys) {
     bool pressed = key.pressed(now);
     buttonDown |= key.raw || key.stable;
-    if (!pressed || labMode) continue;
+    if (!pressed || labMode || !TankRemote::enabled(TankRemote::Buttons)) continue;
     if (key.pin == VOLUME_DOWN_BUTTON_PIN) nextTankPreset();
     else startAutoFeedSprinkle(aquariumNowMs);
   }
@@ -7528,7 +7609,7 @@ void loop() {
     auto detected=gestures.tick(lab.d);
     if(detected!=SoundActions::None) event=detected;
   });
-  if(action==VoxKnock::Action::ToggleLab) {
+  if(action==VoxKnock::Action::ToggleLab && TankRemote::enabled(TankRemote::Lab)) {
     // Keep the five-hit sequence saturated until the tapping stops.
     labMode=!labMode;
     gestures={};
@@ -7546,7 +7627,7 @@ void loop() {
         stripRenderY=y;
         applyRenderViewport(canvas);
         canvas.setRotation(2);
-        lab.draw(canvas,knock.ready());
+        lab.draw(canvas,knock.ready(),accelerometer.ready && accelerometerSampleValid,accelerometerX,accelerometerY,accelerometerZ,accelInteraction);
         canvas.setRotation(0);
         canvas.resetViewport();stripRenderActive=false;
         sendRows(canvas.getPointer(),y,min(mainCanvasRenderHeight,SCREEN_H-y));
@@ -7556,27 +7637,22 @@ void loop() {
     delay(1);
     return;
   }
-  if(event==SoundActions::Color) {
+  if(event==SoundActions::Color && TankRemote::enabled(TankRemote::Blow)) {
     nextTankPreset();
     Serial.printf("Blow: preset %d\n", tankStyle == TankArt::Classic ? backgroundCycleIndex(backgroundStyle) : tankPreset[tankStyle]);
-  } else if(event==SoundActions::AddFish && tankStyle!=TankArt::Classic) {
-    if(fishTargetCount<MAX_FISH) {
-      ++fishTargetCount;
-      applyFishPopulation();
-      Fish& newcomer=fishPool[fishTargetCount-1];
-      newcomer.x=SCREEN_W*.5f-newcomer.visualWidth*.5f;
-      newcomer.y=frand(40,100);
-      markSettingsDirty();
-    }
+  } else if(event==SoundActions::AddFish && TankRemote::enabled(TankRemote::Whistle) && tankStyle!=TankArt::Classic) {
+    addOneFish();
     Serial.printf("Whistle: fish %d\n",fishTargetCount);
-  } else if (action == VoxKnock::Action::Feed && !autoFeedSprinkleActive) {
+  } else if (action == VoxKnock::Action::AddFish && TankRemote::enabled(TankRemote::Add)) {
+    addOneFish(true);
+    Serial.println("3 knocks: add fish");
+  } else if (action == VoxKnock::Action::Feed && TankRemote::enabled(TankRemote::Feed) && !autoFeedSprinkleActive) {
     Serial.println("2 knocks: feed");
     startAutoFeedSprinkle(aquariumNowMs);
   }
   serviceLightSchedule(now);
   serviceAutoSky();
   serviceBackgroundRainbow(aquariumNowMs);
-  serviceWifi(now);
   serviceSettingsPersistence(now);
   serviceAutoFeed(aquariumNowMs);
   updateFlakes(dt);

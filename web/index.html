@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>设备管理 · Cyber Tank</title><link rel="stylesheet" href="./style.css"><script defer src="./app.js"></script>
+</head><body>
+<header><div class="wrap bar"><a href="index.html" class="brand"><svg viewBox="0 0 36 24" aria-hidden="true"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M0 4h4v4h4V4h6V0h13v4h5v4h4v8h-4v4h-5v4H14v-4H8v-4H4v4H0zM24 7v4h4V7zM11 8v8h4V8z"/></svg>Cyber Tank</a><nav><a href="index.html" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H3z M9 21h6m-3-4v4"/></svg>设备管理</a><a href="setup.html" ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l13 12-6 4V2l6 4L5 18"/></svg>蓝牙配网</a></nav></div></header>
+<main class="wrap"><div class="heading"><h1>设备管理</h1><button id="refresh" class="light" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6 M4 19v-6h6 M20 11a8 8 0 0 0-15-3m-1 5a8 8 0 0 0 15 3"/></svg>刷新</button></div>
+<section class="panel" id="welcome"><div class="art"><img src="./reef.png" alt="像素珊瑚礁中的小丑鱼"></div><div class="content"><div class="symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H3z M9 21h6m-3-4v4"/></svg></div><h2 id="intro">管理你的鱼缸</h2><p id="description">登录后查看设备在线状态，分别调整鱼缸主题与交互方式。</p><form id="login" hidden><label>管理员密钥<input required name="key" type="password" autocomplete="current-password" placeholder="输入服务器配置的管理密钥"></label><button>登录控制台</button><button type="button" class="light" id="back">返回网络设置</button></form><a class="button" id="add" href="setup.html" hidden>添加设备 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a></div></section>
+<div id="devices"></div><div role="status" id="notice"></div><footer><span>AI-VOX3 &nbsp; / &nbsp; ESP32-S3</span><span>Cyber Tank · 设备控制台</span></footer></main></body></html>

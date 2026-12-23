@@ -4,7 +4,7 @@
 class KnockSequence {
   int count = 0, remaining = 0;
  public:
-  enum class Action { None, Feed, ToggleLab };
+  enum class Action { None, Feed, AddFish, ToggleLab };
   void reset() { count = remaining = 0; }
   Action tick(bool hit) {
     if (hit) {
@@ -14,6 +14,7 @@ class KnockSequence {
       const int n = count;
       reset();
       if (n == 2) return Action::Feed;
+      if (n == 3) return Action::AddFish;
     }
     return Action::None;
   }

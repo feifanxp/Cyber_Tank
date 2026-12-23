@@ -1,5 +1,6 @@
 #pragma once
 #include "Detector.h"
+#include "AccelInteraction.h"
 
 struct LiveLab {
   Detector d;
@@ -20,7 +21,7 @@ struct LiveLab {
     d.push(mono);
     if(d.label>=Detector::Knock && d.label<=Detector::Music) {last=d.label;until=d.ticks+40;}
   }
-  void draw(TFT_eSprite& s,bool ready) {
+  void draw(TFT_eSprite& s,bool ready,bool accelReady,int16_t ax,int16_t ay,int16_t az,const AccelInteraction& accel) {
     static const char* names[]={"QUIET","KNOCK","BLOW","WHISTLE","VOICE","MUSIC","UNKNOWN","CALIBRATE"};
     static const uint16_t ink[]={0x9cf3,0xfda4,0x37f6,0x4dff,0xfb72,0xb47f,0xbdf7,0xffff};
     const int now=d.ticks<until?last:int(d.label);
@@ -40,8 +41,16 @@ struct LiveLab {
     s.drawString(buf,10,120,2);
     snprintf(buf,sizeof(buf),"Low %d%%   Tone %d%%",int(d.low*100),int(d.tone*100));s.drawString(buf,10,143,2);
     snprintf(buf,sizeof(buf),"Hits %d    Poly %d/100",d.hits,d.poly);s.drawString(buf,10,166,2);
-    s.drawFastHLine(10,193,220,0x31e8);s.setTextColor(0x47df);
-    s.drawString(d.ticks<=151?"Keep quiet ...":"5 knocks to return",10,205,2);
+    s.setTextColor(accelReady?0x47df:0xfda4);
+    if(accelReady) snprintf(buf,sizeof(buf),"ACC X %+d Y %+d Z %+d",ax,ay,az);
+    else snprintf(buf,sizeof(buf),"ACCELEROMETER OFFLINE");
+    s.drawString(buf,10,187,2);
+    s.setTextColor(accelReady?0x9cf3:0xfda4);
+    const char* placement = accel.isInverted()?"INVERTED":(accel.isFlat()?"FLAT":"ANGLE");
+    snprintf(buf,sizeof(buf),"FACE %s %s HIT %lu",AccelInteraction::faceName(accel.face),placement,(unsigned long)accel.tapCount);
+    s.drawString(buf,10,204,2);
+    snprintf(buf,sizeof(buf),"SHAKE %s %2.1fHz %lums",accel.shaking?"ON":"OFF",accel.shakeHz,(unsigned long)accel.shakeDurationMs);
+    s.drawString(buf,10,220,2);
     if(ready) Serial.printf("LAB %s rms=%.1f floor=%.1f hz=%d hits=%d\n",names[d.label],d.rms,d.floor,d.hz,d.hits);
   }
 };

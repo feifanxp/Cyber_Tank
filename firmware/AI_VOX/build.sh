@@ -19,4 +19,9 @@ unzip -joq .deps/vox3.zip es8311_test/es8311.{c,h} es8311_test/es8311_reg.h -d .
 sed -i.bak '/^void es8311_delete(es8311_handle_t dev) {/a\
   i2c_master_bus_rm_device(((es8311_dev_t *)dev)->i2c_dev_handle);
 ' .deps/ES8311/es8311.c
-arduino-cli compile --library "$PWD/.deps/ES8311" --fqbn esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc --library "$PWD/.deps/$lib" --output-dir "$PWD/build" .
+if [ ! -f .deps/ws.zip ]; then
+  curl -fsSL https://downloads.arduino.cc/libraries/github.com/Links2004/WebSockets-2.7.1.zip -o .deps/ws.zip
+fi
+echo '15068e07936f50bcbdde7f507abf0f9698789a8a2e4eeacc02b75df64fc9e263  .deps/ws.zip' | shasum -a 256 -c -
+unzip -qo .deps/ws.zip -d .deps
+arduino-cli compile --library "$PWD/.deps/WebSockets-2.7.1" --library "$PWD/.deps/ES8311" --fqbn esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc --library "$PWD/.deps/$lib" --output-dir "$PWD/build" .
