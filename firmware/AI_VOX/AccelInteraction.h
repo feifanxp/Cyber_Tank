@@ -101,6 +101,27 @@ struct AccelInteraction {
     return n > 190.0f && n < 330.0f && fabsf(filtered[2]) > 0.88f * n;
   }
 
+  enum class KnockZone { Normal, Buffer, Back, Inverted };
+  KnockZone knockZone() const {
+    // face retains the last dominant axis during turns; check live tilt instead.
+    float n = sqrtf(filtered[0]*filtered[0] + filtered[1]*filtered[1] + filtered[2]*filtered[2]);
+    // Compare the whole tilt angle to the measured resting vector, not each
+    // axis separately: diagonal tilts must also stay within the 15 degree cone.
+    constexpr float refX = -269.0f, refY = -15.0f;  // refZ = 0
+    constexpr float cos15 = 0.9659258263f;
+    constexpr float cos20 = 0.9396926208f;
+    if (!(n > 190.0f && n < 330.0f)) return KnockZone::Buffer;
+    if (isInverted()) return KnockZone::Inverted;
+    const float dot = refX * filtered[0] + refY * filtered[1];
+    const float magnitude = n * sqrtf(refX*refX + refY*refY);
+    if (dot >= cos15 * magnitude) return KnockZone::Back;
+    if (dot >= cos20 * magnitude) return KnockZone::Buffer;
+    return KnockZone::Normal;
+  }
+
+  bool isOnBack() const { return knockZone()==KnockZone::Back; }
+  bool isUpright() const { return isFlat() && filtered[2] < 0; }
+
   bool isInverted() const {
     // The sensor is mounted with its -Z side facing upward in the normal position.
     return isFlat() && filtered[2] > 0;

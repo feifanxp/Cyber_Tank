@@ -1,8 +1,10 @@
 #pragma once
 
 namespace TankArt {
-enum Style : uint8_t { Classic, Matrix, Tropical, Abyss, Count };
+enum Style : uint8_t { Classic, Matrix, Tropical, Abyss, Pixel, Count };
 constexpr int presets = 3;
+constexpr int pixelNoel = presets;
+constexpr int presetCount(int style) { return style==Pixel ? presets+1 : presets; }
 struct Palette { uint32_t top, bottom, plant, bright, a, b, c; };
 constexpr Palette colors[][presets] = {
   {{0x081735,0x030916,0x14796f,0x28ffc1,0xff5569,0x4becff,0xffcc50},

@@ -24,13 +24,13 @@ export default {
       if (setup) return request.method==='POST'?json({remote:true}):fail(405);
       if (request.method==='PUT') {
         const size=Number(request.headers.get('Content-Length'));
-        if (!size || size>2048) return fail(413);
+        if (!size || size>8192) return fail(413);
       }
     } else if (path==='/device/ws') {
       if (request.headers.get('Upgrade')?.toLowerCase()!=='websocket') return fail(426);
       if (!/^Bearer [a-f0-9]{64}$/.test(auth)) return fail(401);
     } else {
-      if (!['/','/setup','/setup.html','/index.html','/app.js','/style.css','/reef.png'].includes(path)) return fail(404);
+      if (!['/','/setup','/setup.html','/index.html','/app.js','/style.css','/reef.png','/schemes.png'].includes(path)) return fail(404);
       if (path==='/') url.pathname='/index.html';
       if (path==='/setup') url.pathname='/setup.html';
       const asset=await env.ASSETS.fetch(new Request(url,request));
@@ -51,13 +51,20 @@ export class Fleet extends DurableObject {
     this.sql=ctx.storage.sql;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS devices(
       id TEXT PRIMARY KEY, token TEXT UNIQUE, pending TEXT UNIQUE, expires INTEGER,
-      generation TEXT, ticket TEXT, themes INTEGER DEFAULT 15, inputs INTEGER DEFAULT 255,
+      generation TEXT, ticket TEXT, themes INTEGER DEFAULT 31, inputs INTEGER DEFAULT 255,
       revision INTEGER DEFAULT 1, applied INTEGER DEFAULT 0, seen INTEGER)`);
+    const columns=this.sql.exec('PRAGMA table_info(devices)').toArray().map(c=>c.name);
+    if (!columns.includes('presetSupport'))
+      this.sql.exec('ALTER TABLE devices ADD COLUMN presetSupport INTEGER');
+    if (!columns.includes('presets'))
+      this.sql.exec("ALTER TABLE devices ADD COLUMN presets TEXT NOT NULL DEFAULT '-----'");
+    if (!columns.includes('background'))
+      this.sql.exec("ALTER TABLE devices ADD COLUMN background TEXT NOT NULL DEFAULT ''");
   }
   sockets(id) { return this.ctx.getWebSockets(id).filter(ws=>ws.readyState===1); }
   close(id) { for (const ws of this.sockets(id)) ws.close(1000,'Disconnected'); }
   push(id) {
-    const [row]=this.sql.exec('SELECT revision,themes,inputs FROM devices WHERE id=?',id);
+    const [row]=this.sql.exec('SELECT revision,themes,inputs,background,presets FROM devices WHERE id=?',id);
     if (!row) return;
     for (const ws of this.sockets(id)) ws.send(JSON.stringify({type:'config',...row}));
     if (row && this.sockets(id).length) this.ctx.storage.setAlarm(Date.now()+12000);
@@ -86,7 +93,7 @@ export class Fleet extends DurableObject {
       return new Response(null,{status:101,webSocket:client});
     }
     if (path==='/api/devices' && method==='GET') {
-      const rows=this.sql.exec(`SELECT id,generation,themes,inputs,revision,applied,seen,
+      const rows=this.sql.exec(`SELECT id,generation,themes,inputs,background,presets,presetSupport,revision,applied,seen,
         CASE WHEN pending IS NOT NULL THEN expires END AS bindingExpires
         FROM devices ORDER BY id`).toArray();
       return json(rows.map(row=>({...row,online:!!this.sockets(row.id).length,
@@ -100,7 +107,7 @@ export class Fleet extends DurableObject {
       const token=random(32), ticket=random(12);
       const digest=hex(new Uint8Array(await crypto.subtle.digest('SHA-256',encode(token))));
       this.sql.exec('DELETE FROM devices WHERE token IS NULL AND expires<?',now-86400);
-      this.sql.exec(`INSERT INTO devices(id,pending,expires,ticket) VALUES(?,?,?,?)
+      this.sql.exec(`INSERT INTO devices(id,pending,expires,ticket,themes) VALUES(?,?,?,?,31)
         ON CONFLICT(id) DO UPDATE SET pending=excluded.pending,expires=excluded.expires,ticket=excluded.ticket`,id,digest,now+600,ticket);
       return json({host:'fishtank.jie4ma.xyz',port:443,token,ticket});
     }
@@ -110,10 +117,12 @@ export class Fleet extends DurableObject {
       return json({});
     }
     if (method!=='PUT') return fail(405);
-    const {themes,inputs,revision}=await request.json().catch(()=>null)||{};
-    if (![themes,inputs,revision].every(Number.isInteger) || themes<1 || themes>15 || inputs<0 || inputs>255 || revision<1 || revision>=2147483647) return fail(400);
-    const [changed]=this.sql.exec(`UPDATE devices SET themes=?,inputs=?,revision=revision+1
-      WHERE id=? AND token IS NOT NULL AND revision=? RETURNING revision`,themes,inputs,id,revision);
+    const {themes,inputs,revision,background,presets}=await request.json().catch(()=>null)||{};
+    if (presets!==undefined && (typeof presets!=='string' || !/^[0-3-][0-2-]{3}[0-3-]$/.test(presets))) return fail(400);
+    if (background!==undefined && (typeof background!=='string' || !/^(?:[0-9a-f]{6400})?$/.test(background))) return fail(400);
+    if (![themes,inputs,revision].every(Number.isInteger) || themes<1 || themes>31 || inputs<0 || inputs>255 || revision<1 || revision>=2147483647) return fail(400);
+    const [changed]=this.sql.exec(`UPDATE devices SET themes=?,inputs=?,background=COALESCE(?,background),presets=COALESCE(?,presets),revision=revision+1
+      WHERE id=? AND token IS NOT NULL AND revision=? RETURNING revision`,themes,inputs,background??null,presets??null,id,revision);
     if (!changed) return fail(409);
     this.push(id);
     return json(changed);
@@ -124,6 +133,6 @@ export class Fleet extends DurableObject {
     try { ack=JSON.parse(message); } catch { return ws.close(1007,'Invalid JSON'); }
     if (ack?.type!=='ack' || !Number.isInteger(ack.revision)) return ws.close(1008,'Invalid ACK');
     const {id,generation}=ws.deserializeAttachment();
-    this.sql.exec('UPDATE devices SET applied=revision WHERE id=? AND generation=? AND revision=?',id,generation,ack.revision);
+    this.sql.exec('UPDATE devices SET applied=revision,presetSupport=? WHERE id=? AND generation=? AND revision=?',ack.presetSupport===true?1:0,id,generation,ack.revision);
   }
 }

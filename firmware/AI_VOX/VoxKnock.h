@@ -88,9 +88,8 @@ class VoxKnock {
     return false;
   }
 
-  void reset() {
-    sequence.reset(); age=hold=quiet=0; warm=100; floorLevel=12;
-  }
+  void select(KnockSequence::Mode mode) { sequence.select(mode); }
+  bool enteringLab() const { return sequence.enteringLab(); }
   bool ready() const { return rx!=nullptr; }
   template<class Consumer> void drain(Consumer consume) {
     if(!rx) return;
@@ -119,7 +118,7 @@ class VoxKnock {
         }
         if (hi - lo > level) level = hi - lo;
       }
-      Action action = sequence.tick(detect(level));
+      Action action = sequence.tick(detect(level),millis());
       if (action != Action::None) return action;
     }
     return Action::None;

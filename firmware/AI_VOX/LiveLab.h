@@ -46,7 +46,7 @@ struct LiveLab {
     else snprintf(buf,sizeof(buf),"ACCELEROMETER OFFLINE");
     s.drawString(buf,10,187,2);
     s.setTextColor(accelReady?0x9cf3:0xfda4);
-    const char* placement = accel.isInverted()?"INVERTED":(accel.isFlat()?"FLAT":"ANGLE");
+    const char* placement = accel.isInverted()?"INVERTED":(accel.isOnBack()?"BACK":(accel.isUpright()?"UPRIGHT":"ANGLE"));
     snprintf(buf,sizeof(buf),"FACE %s %s HIT %lu",AccelInteraction::faceName(accel.face),placement,(unsigned long)accel.tapCount);
     s.drawString(buf,10,204,2);
     snprintf(buf,sizeof(buf),"SHAKE %s %2.1fHz %lums",accel.shaking?"ON":"OFF",accel.shakeHz,(unsigned long)accel.shakeDurationMs);

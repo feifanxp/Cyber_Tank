@@ -30,7 +30,13 @@ static void sendRows(void* pixels, int y, int rows) {
   }
 }
 
-static void initDisplay() {
+// A single hardware reflection cancels the prism. Keep every drawing surface
+// (including remote bitmaps and diagnostics) in viewer coordinates.
+static void orientPanel(bool rotate180) {
+  if (g_panel) ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel, !rotate180, rotate180));
+}
+
+static void initDisplay(bool rotate180) {
   transferDone = xSemaphoreCreateBinary();
   ESP_ERROR_CHECK(transferDone ? ESP_OK : ESP_ERR_NO_MEM);
   spi_bus_config_t busCfg = {};
@@ -64,6 +70,6 @@ static void initDisplay() {
   ESP_ERROR_CHECK(esp_lcd_panel_init(g_panel));
   ESP_ERROR_CHECK(esp_lcd_panel_invert_color(g_panel, true));
   ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(g_panel, false));
-  ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel, false, false));
+  orientPanel(rotate180);
   ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(g_panel, true));
 }

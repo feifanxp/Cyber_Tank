@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>泡泡炮台 · Cyber Tank K1</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#081324;color:#fff8df;font:16px system-ui,sans-serif}main{width:min(94vw,880px);padding:24px 0}header,section,nav,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}header{margin-bottom:24px}small,output{color:#45f0d1;letter-spacing:2px;font: bold 14px monospace}h1{font-size:30px;margin:6px 0}canvas{width:min(54vw,480px);height:auto;image-rendering:pixelated;box-shadow:0 0 0 5px #204472}aside{width:340px;padding:12px}p,footer{color:#a7bfd9;line-height:1.75;font-size:14px}button{border:1px solid #335170;background:#132844;color:#fff8dc;padding:11px 14px;font:inherit;border-radius:6px;cursor:pointer;flex:1;white-space:nowrap}button:hover,button.active{background:#45f0d1;color:#081324}input{width:100%;accent-color:#45f0d1;margin:20px 0}output{font-size:26px}hr{border:0;border-bottom:1px solid #2a4260;margin:24px 0}footer{margin-top:24px}nav{gap:7px}b{color:#ffd354}@media(max-width:790px){main{width:min(90vw,480px)}section{flex-direction:column}canvas,aside{width:100%}aside{padding:10px 0}header{margin-bottom:14px}footer{margin-top:6px}h1{font-size:24px}}
+</style><main><header><div><small>CYBER TANK / K1</small><h1>泡泡炮台</h1></div><small>模拟试玩</small></header>
+<section><canvas width="240" height="240" aria-label="泡泡炮台战场"></canvas><aside>
+<nav><strong>模拟力度</strong><output>115</output></nav><input aria-label="模拟力度" type="range" min="0" max="300" value="115"><nav><button data-p="55">偏轻</button><button data-p="115">正常</button><button data-p="263">过压</button></nav>
+<p>保持 <b>80–150</b>，炮手会自动瞄准。过压卡壳时，把力度降到 150 或以下并稳定 0.3 秒即可恢复。</p><hr>
+<nav><button id="pause">暂停</button><button id="fast">4 倍速</button><button id="restart">重开</button></nav>
+<p>守住四波怪物，坚持两分钟。爱心耗尽后，伙伴鱼会展开护盾，陪你刷完。</p></aside></section>
+<footer>与鱼缸固件共用战斗和绘图代码 · 仅模拟输入，不连接牙刷</footer></main>
+<script>
+(async()=>{
+const {instance:{exports:game}}=await WebAssembly.instantiate(Uint8Array.from(atob('WASM_DATA'),c=>c.charCodeAt(0)));
+const $=s=>document.querySelector(s),ctx=$('canvas').getContext('2d'),slider=$('input');
+let ms=0,last=performance.now(),paused=false,speed=1;
+function power(){ $('output').value=slider.value;document.querySelectorAll('[data-p]').forEach(b=>b.classList.toggle('active',b.dataset.p===slider.value)) }
+slider.oninput=power; for(const b of document.querySelectorAll('[data-p]')) b.onclick=()=>{slider.value=b.dataset.p;power()};power();
+$('#pause').onclick=()=>{paused=!paused;$('#pause').textContent=paused?'继续':'暂停'};
+$('#fast').onclick=()=>{speed=5-speed;$('#fast').classList.toggle('active',speed===4)};
+$('#restart').onclick=()=>{game.reset();ms=0;paused=false;$('#pause').textContent='暂停'};
+function draw(now){
+ if(!paused)ms=Math.min(126000,ms+Math.min(100,now-last)*speed);last=now;
+ const ptr=game.frame(ms,Math.min(120,Math.floor(ms/1000)),Number(slider.value));
+ ctx.putImageData(new ImageData(new Uint8ClampedArray(game.memory.buffer,ptr,240*240*4),240,240),0,0);
+ requestAnimationFrame(draw)
+}requestAnimationFrame(draw);
+})();
+</script></html>

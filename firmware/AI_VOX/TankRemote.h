@@ -5,13 +5,10 @@
 #include "TankRoots.h"
 
 namespace TankRemote {
-enum Input { Feed=1, Add=2, Lab=4, ShakeStyle=8, Invert=16, Whistle=32, Blow=64, Buttons=128 };
-struct Policy { uint8_t themes=15, inputs=255; } policy;
-struct Connection {
-  char ssid[33], pass[64], host[254], token[65];
-  uint16_t port;
-} link{};
-struct Command { int revision; Policy value; };
+enum Input { Feed=1, Add=2, Lab=4, BackStyle=8, Invert=16, Whistle=32, Blow=64, Buttons=128 };
+struct Policy { uint8_t themes=31, inputs=255; } policy;
+using TankWifi::Connection;
+struct Command { int revision; Policy value; char presets[TankArt::Count+1]; PixelBay::Backdrop background; };
 Preferences storage;
 QueueHandle_t commands, replies;
 WebSocketsClient ws;
@@ -37,7 +34,7 @@ void report() {
 }
 bool enabled(Input flag) { return policy.inputs & flag; }
 uint8_t next(uint8_t current) {
-  do current=(current+1)%4; while (!(policy.themes & (1<<current)));
+  do current=(current+1)%TankArt::Count; while (!(policy.themes & (1<<current)));
   return current;
 }
 const char* text(cJSON* obj,const char* key) {
@@ -50,14 +47,27 @@ int number(cJSON* obj,const char* key,int maxValue) {
 void event(WStype_t type,uint8_t* payload,size_t len) {
   if(type==WStype_DISCONNECTED) { cloudOnline=false; Serial.println("NET WSS disconnected"); }
   if(type==WStype_CONNECTED) Serial.println("NET WSS connected");
-  if(type!=WStype_TEXT || len>512) return;
+  if(type!=WStype_TEXT || len>7168) return;
   auto m=cJSON_ParseWithLength((char*)payload,len);
   const char* op=text(m,"type");
-  int rev=number(m,"revision",INT_MAX), themes=number(m,"themes",15), inputs=number(m,"inputs",255);
+  int rev=number(m,"revision",INT_MAX), themes=number(m,"themes",31), inputs=number(m,"inputs",255);
   if(op && !strcmp(op,"config") && rev>0 && themes>0 && inputs>=0) {
-    cloudOnline=true;
-    Command cmd{rev,{uint8_t(themes),uint8_t(inputs)}};
-    xQueueOverwrite(commands,&cmd);
+    static Command cmd;
+    cmd.revision=rev;
+    cmd.value={uint8_t(themes),uint8_t(inputs)};
+    // One character per theme, '-' leaves that theme under local control.
+    const char* presets=text(m,"presets");
+    if(!presets) presets="-----";
+    bool valid=strlen(presets)==TankArt::Count;
+    for(int i=0;valid && i<TankArt::Count;i++) {
+      int count=i==TankArt::Classic ? BACKGROUND_CYCLE_STYLE_COUNT : TankArt::presetCount(i);
+      valid=presets[i]=='-' || (presets[i]>='0' && presets[i]<'0'+count);
+    }
+    if(valid && cmd.background.decode(text(m,"background"))) {
+      strcpy(cmd.presets,presets);
+      cloudOnline=true;
+      xQueueOverwrite(commands,&cmd);
+    }
   }
   cJSON_Delete(m);
 }
@@ -73,7 +83,7 @@ void network(void*) {
       ws.loop();
       int rev;
       if(ws.isConnected() && xQueueReceive(replies,&rev,0)) {
-        String ack=String("{\"type\":\"ack\",\"revision\":")+rev+"}";
+        String ack=String("{\"type\":\"ack\",\"presetSupport\":true,\"revision\":")+rev+"}";
         if(!ws.sendTXT(ack)) ws.disconnect();
       }
     } else if(ws.isConnected()) ws.disconnect();
@@ -84,24 +94,35 @@ void initStorage() {
   snprintf(id,sizeof id,"%012llx",ESP.getEfuseMac() & 0xffffffffffffULL);
   if(!storage.begin("tank-web",false)) return;
   if(storage.isKey("policy") && storage.getBytes("policy",&policy,sizeof policy)!=sizeof policy) policy=Policy{};
-  if(!policy.themes || policy.themes>15) policy=Policy{};
+  auto& bg=PixelBay::backdrop;
+  if(storage.isKey("bay") && storage.getBytes("bay",&bg,sizeof bg)!=sizeof bg) bg={};
+  if(!policy.themes || policy.themes>31) policy=Policy{};
 }
 void begin() {
-  if(!storage.isKey("link") || storage.getBytes("link",&link,sizeof link)!=sizeof link) return;
+  if(!storage.isKey("link")) return;
+  const size_t size=storage.getBytesLength("link");
+  if((size!=TankWifi::legacySize && size!=sizeof link) || storage.getBytes("link",&link,size)!=size) return;
   wifiEnabled=true;
-  strcpy(wifiSsid,link.ssid); strcpy(wifiPass,link.pass);
+  strcpy(wifiSsid,link.primary.ssid); strcpy(wifiPass,link.primary.pass);
   startWifiConnect(wifiSsid,wifiPass,false);
   if(!link.port) return;
   commands=xQueueCreate(1,sizeof(Command)); replies=xQueueCreate(1,sizeof(int));
   if(commands && replies) networkStarted=xTaskCreate(network,"tank-wss",14336,nullptr,1,nullptr)==pdPASS;
 }
 bool provision(cJSON* m) {
-  auto device=text(m,"id"), ssid=text(m,"ssid"), pass=text(m,"pass"), host=text(m,"host"), token=text(m,"token");
+  auto device=text(m,"id"), host=text(m,"host"), token=text(m,"token");
   int port=number(m,"port",65535);
   Connection c{};
-  if(!device || strcmp(device,id) || !ssid || !*ssid || strlen(ssid)>=sizeof c.ssid || !pass ||
-     (*pass && strlen(pass)<8) || strlen(pass)>=sizeof c.pass) return false;
-  strcpy(c.ssid,ssid); strcpy(c.pass,pass);
+  if(!device || strcmp(device,id)) return false;
+  auto networks=cJSON_GetObjectItemCaseSensitive(m,"networks");
+  if(networks) {
+    int count=cJSON_GetArraySize(networks);
+    if(!cJSON_IsArray(networks) || count<1 || count>Connection::capacity) return false;
+    for(int i=0;i<count;i++) {
+      auto entry=cJSON_GetArrayItem(networks,i);
+      if(!c.set(i,text(entry,"ssid"),text(entry,"pass"))) return false;
+    }
+  } else if(!c.set(0,text(m,"ssid"),text(m,"pass"))) return false;
   // A network change never removes an existing server binding.
   if(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m,"wifiOnly"))) {
     if(storage.isKey("link")) {
@@ -116,13 +137,32 @@ bool provision(cJSON* m) {
   return storage.putBytes("link",&c,sizeof c)==sizeof c;
 }
 void poll() {
-  Command cmd;
+  static Command cmd;
   if(commands && replies && xQueueReceive(commands,&cmd,0)) {
+    auto& bg=PixelBay::backdrop;
+    if(memcmp(&bg,&cmd.background,sizeof bg) && storage.putBytes("bay",&cmd.background,sizeof bg)!=sizeof bg) return;
+    bg=cmd.background;
     if(memcmp(&policy,&cmd.value,sizeof policy) && storage.putBytes("policy",&cmd.value,sizeof policy)!=sizeof policy) return;
     policy=cmd.value;
     if(!enabled(Lab)) labMode=false;
     if(!(policy.themes & (1<<tankStyle))) {
       tankStyle=static_cast<TankArt::Style>(next(tankStyle)); markSettingsDirty();
+    }
+    // Reconnects can replay the same revision after a button or blow gesture.
+    static int lastRevision=0;
+    if(lastRevision!=cmd.revision) {
+      for(int i=0;i<TankArt::Count;i++) {
+        if(cmd.presets[i]=='-' || !(policy.themes & (1<<i))) continue;
+        int preset=cmd.presets[i]-'0';
+        if(i==TankArt::Classic) {
+          int delta=preset-backgroundCycleIndex(backgroundStyle);
+          if(delta) cycleBackgroundStyle(delta);
+        } else if(tankPreset[i]!=preset) {
+          tankPreset[i]=preset;
+          markSettingsDirty();
+        }
+      }
+      lastRevision=cmd.revision;
     }
     xQueueOverwrite(replies,&cmd.revision);
   }

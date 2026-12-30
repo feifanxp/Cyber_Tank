@@ -37,8 +37,15 @@ def create_app(admin, endpoint, database, setup_password=None):
     db.row_factory = sqlite3.Row
     db.execute('''CREATE TABLE IF NOT EXISTS devices(
         id TEXT PRIMARY KEY, token TEXT UNIQUE, pending TEXT UNIQUE, expires INTEGER,
-        generation TEXT, ticket TEXT, themes INTEGER DEFAULT 15, inputs INTEGER DEFAULT 255,
+        generation TEXT, ticket TEXT, themes INTEGER DEFAULT 31, inputs INTEGER DEFAULT 255,
         revision INTEGER DEFAULT 1, applied INTEGER DEFAULT 0, seen INTEGER)''')
+    columns = {row['name'] for row in db.execute('PRAGMA table_info(devices)')}
+    if 'presetSupport' not in columns:
+        db.execute('ALTER TABLE devices ADD COLUMN presetSupport INTEGER')
+    if 'background' not in columns:
+        db.execute("ALTER TABLE devices ADD COLUMN background TEXT NOT NULL DEFAULT ''")
+    if 'presets' not in columns:
+        db.execute("ALTER TABLE devices ADD COLUMN presets TEXT NOT NULL DEFAULT '-----'")
     sockets = {}
 
     @web.middleware
@@ -53,10 +60,10 @@ def create_app(admin, endpoint, database, setup_password=None):
         response.headers['Content-Security-Policy'] = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         return response
 
-    app = web.Application(middlewares=[protect], client_max_size=2048)
+    app = web.Application(middlewares=[protect], client_max_size=8192)
 
     async def page(request):
-        return web.FileResponse(ROOT / {'/': 'index.html', '/setup': 'setup.html', '/setup.html': 'setup.html', '/index.html': 'index.html', '/reef.png': 'reef.png',
+        return web.FileResponse(ROOT / {'/': 'index.html', '/setup': 'setup.html', '/setup.html': 'setup.html', '/index.html': 'index.html', '/reef.png': 'reef.png', '/schemes.png': 'schemes.png',
                                         '/app.js': 'app.js', '/style.css': 'style.css'}[request.path])
 
     def device(request):
@@ -66,7 +73,7 @@ def create_app(admin, endpoint, database, setup_password=None):
         return key
 
     async def devices(request):
-        rows = db.execute('SELECT id,generation,themes,inputs,revision,applied,seen FROM devices WHERE token IS NOT NULL ORDER BY id')
+        rows = db.execute('SELECT id,generation,themes,inputs,background,presets,presetSupport,revision,applied,seen FROM devices WHERE token IS NOT NULL ORDER BY id')
         return web.json_response([dict(row, online=row['id'] in sockets) for row in rows])
 
     async def unlock(request):
@@ -79,13 +86,13 @@ def create_app(admin, endpoint, database, setup_password=None):
         token, ticket = secrets.token_hex(32), secrets.token_hex(12)
         with db:
             db.execute('DELETE FROM devices WHERE token IS NULL AND expires<?', (time.time(),))
-            db.execute('''INSERT INTO devices(id,pending,expires,ticket) VALUES(?,?,?,?)
+            db.execute('''INSERT INTO devices(id,pending,expires,ticket,themes) VALUES(?,?,?,?,31)
                 ON CONFLICT(id) DO UPDATE SET pending=excluded.pending,expires=excluded.expires,ticket=excluded.ticket''',
                        (key, digest(token), int(time.time())+600, ticket))
         return web.json_response(dict(host=url.hostname, port=url.port or 443, token=token, ticket=ticket))
 
     async def push(key, ws):
-        row = db.execute('SELECT revision,themes,inputs FROM devices WHERE id=?', (key,)).fetchone()
+        row = db.execute('SELECT revision,themes,inputs,background,presets FROM devices WHERE id=?', (key,)).fetchone()
         if row and sockets.get(key) is ws:
             try:
                 await ws.send_json(dict(row, type='config'))
@@ -100,12 +107,18 @@ def create_app(admin, endpoint, database, setup_password=None):
             raise web.HTTPBadRequest()
         if not isinstance(data, dict) or any(type(data.get(k)) is not int for k in ('themes','inputs','revision')):
             raise web.HTTPBadRequest()
-        if not (1 <= data['themes'] <= 15 and 0 <= data['inputs'] <= 255 and 1 <= data['revision'] < 2**31):
+        presets = data.get('presets')
+        if 'presets' in data and (not isinstance(presets,str) or not re.fullmatch(r'[0-3-][0-2-]{3}[0-3-]',presets)):
+            raise web.HTTPBadRequest()
+        background = data.get('background')
+        if 'background' in data and (not isinstance(background,str) or not re.fullmatch(r'(?:[0-9a-f]{6400})?',background)):
+            raise web.HTTPBadRequest()
+        if not (1 <= data['themes'] <= 31 and 0 <= data['inputs'] <= 255 and 1 <= data['revision'] < 2**31):
             raise web.HTTPBadRequest()
         with db:
-            changed = db.execute('''UPDATE devices SET themes=?,inputs=?,revision=revision+1
+            changed = db.execute('''UPDATE devices SET themes=?,inputs=?,background=COALESCE(?,background),presets=COALESCE(?,presets),revision=revision+1
                 WHERE id=? AND token IS NOT NULL AND revision=?''',
-                                 (data['themes'],data['inputs'],key,data['revision'])).rowcount
+                                 (data['themes'],data['inputs'],background,presets,key,data['revision'])).rowcount
         if not changed:
             raise web.HTTPConflict()
         if key in sockets:
@@ -163,7 +176,8 @@ def create_app(admin, endpoint, database, setup_password=None):
                 if not isinstance(ack,dict) or ack.get('type') != 'ack' or type(ack.get('revision')) is not int or not 0 < ack['revision'] < 2**31:
                     break
                 with db:
-                    db.execute('UPDATE devices SET applied=revision WHERE id=? AND revision=?',(key,ack['revision']))
+                    db.execute('UPDATE devices SET applied=revision,presetSupport=? WHERE id=? AND revision=?',
+                               (ack.get('presetSupport') is True,key,ack['revision']))
         finally:
             if sockets.get(key) is ws:
                 del sockets[key]
@@ -177,7 +191,7 @@ def create_app(admin, endpoint, database, setup_password=None):
 
     app.on_shutdown.append(shutdown)
     app.on_cleanup.append(cleanup)
-    for path in ('/', '/setup', '/setup.html', '/index.html', '/reef.png', '/style.css', '/app.js'):
+    for path in ('/', '/setup', '/setup.html', '/index.html', '/reef.png', '/schemes.png', '/style.css', '/app.js'):
         app.router.add_get(path, page)
     app.router.add_post('/api/setup', unlock)
     app.router.add_get('/api/devices', devices)

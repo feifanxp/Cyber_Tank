@@ -43,7 +43,7 @@ body+=(outer-box(57.2,49,-1,25,r=3.6))-box(52,60,-1,25)
 body-=box(10,14,-1,1.8,-30,0,1)
 usb=box(9.7,12,0,6,0,0,1.5).rotate((0,90,0)).translate((-33,-4,20.15))
 body-=usb
-
+pilot=2.10
 # Clear the left auxiliary connector housing without breaking the outside skin.
 body-=box(2,14,13,9,-28,8)
 base=read_part(v41/'02_Lid.stl').translate((0,0,20.8))
@@ -53,36 +53,33 @@ lid=base^box(W-2.6,D-2.6,22,7,r=4.0)
 for x in [-23,0,23]: lid+=pin(x,24.4,22,4.2,3)
 # Flush lip, short rounded pressure pads rather than full perimeter interference.
 body+=box(W,D,22,3,r=5)-box(W-2.4,D-2.4,21,6,r=4.0)
-pads=M()
-for x in [-28.8,28.8]:
-    for y in [-16,16]:
-        pads+=M.batch_hull([box(.42,4,22.4,1.9,x,y,.2),box(.08,3,24.88,.02,x,y)])
-body+=pads
-# Remove inherited screw bosses above the floor and close the underside bores.
-for x in (-25,25):
-    for y in (-17,17):
-        body-=pin(x,y,2,6.3,19)
-        body+=pin(x,y,0,6.3,2)
-
-# AI-VOX3: 5 mm holes, 0.1 mm radial clearance, tapered lead-in.
-board=box(56,40,pcb_z,1.6)
-peg_d,peg_h=4.8,2.0
-for x in (-24,24):
-    for y in (-16,16):
-        body+=pin(x,y,1,6.6,pcb_z-1)
-        body+=pin(x,y,pcb_z,peg_d,peg_h-.4)
-        body+=M.cylinder(.4,peg_d/2,peg_d/2-.4,48).translate((x,y,pcb_z+peg_h-.4))
-        board-=pin(x,y,20,5,3)
-        lid-=pin(x,y,21.9,5.6,.8)
-        assert (body^pin(x,y,pcb_z,4,peg_h)).volume()>25
-# Additional short rounded ribs on front and rear, 0.05 mm nominal interference.
-for x in (-12,12):
-    for y in (-26.8,26.8):
-        rib=M.batch_hull([box(1.6,.4,22.6,1.55,x,y,.19),box(1,.08,24.8,.02,x,y)])
-        pads+=rib
-        body+=rib
-# Component view: down is +Y; keep switch height above the floor.
-button_y,button_z=-12.7+1.5,17.9
+# Inside-down M2 x 8 screws with head relief in lid.
+board=box(56,40,20.4,1.6)
+for x in [-25,25]:
+    for y in [-17,17]:
+        body+=pin(x,y,0,5,20.4)
+        body-=pin(x,y,12,pilot,10)
+        lid-=pin(x,y,21,5.6,3)
+        board-=pin(x,y,20,3,3)
+        assert (lid^pin(x,y,22,4.6,1.7)).volume()<1e-5
+# Detent local +Y points toward the wall. Ramped on insertion and removal.
+reach=.36
+def land(w,depth,z):
+    return box(w,depth+.25,z,.02,0,(.25-depth)/2,min(.14,(depth+.23)/2))
+bump=M.batch_hull([land(3.2,.01,23.05),land(3.2,reach,23.49),
+                   land(3.2,reach,23.97),land(2.4,.01,24.87)])
+slot=M.batch_hull([land(3.8,.1,22.8),land(3.8,.5,23.28),
+                   land(3.8,.5,24.14),land(3.4,.1,24.97)])
+positions=[(x,side*26.8,0 if side==1 else 180) for side in (-1,1) for x in (-11,11)]
+positions+=[(side*28.8,6,-90*side) for side in (-1,1)]
+for x,y,angle in positions:
+    tab=bump.rotate((0,0,angle)).translate((x,y,0))
+    cut=slot.rotate((0,0,angle)).translate((x,y,0))
+    assert (tab^lid).volume()>.15
+    body+=tab
+    lid-=cut
+# POWER centre estimated from the board photograph.
+button_y,button_z=-12.7,17.9
 power_hole=pin(0,0,0,2.8,6).rotate((0,90,0)).translate((27,button_y,button_z))
 body-=power_hole
 assert (body^power_hole).volume()<.001 and ((body^usb)^box(70,60,0,22)).volume()<.001
@@ -92,24 +89,31 @@ def arc(y,z,r,a,b):
     return [(y+r*np.cos(t),z+r*np.sin(t)) for t in np.linspace(np.radians(a),np.radians(b),29)]
 def smooth(t):return t*t*(3-2*t)
 pts=[(26.4+1.6*smooth(t),25+4*t) for t in np.linspace(0,1,18)]
-pts+=arc(18,54,10,0,90)+[(front+.5,64),(front,63.5),(front,61.5),(front+.5,61)]
+pts+=arc(18,54,10,0,90)+[(front,64),(front,61)]
 pts+=arc(18,54,7,90,0)+arc(19,31,6,0,-90)
 hood=m.CrossSection([np.array(pts)]).extrude(W).translate((0,0,-W/2)).rotate((90,0,90))
 lim=M.batch_hull([box(W-3,53,25,.01,r=4),box(W,56,29,36,r=5)])
-hood=hood^lim^box(W,28-front,24,42,0,(front+28)/2,5)
+# Offset round-rect profiles maintain the same bevel around front corners.
+bevel=.5
+def trim(z,inset,h=.01):
+    return box(W-2*inset,28-front-2*inset,z,h,0,(front+28)/2,5-inset)
+upper=M.batch_hull([trim(24,0,40-bevel),trim(64,bevel)])
+lower=M.batch_hull([trim(60.99,bevel),trim(61+bevel,0,4)])+box(70,30,20,50,0,31)
+hood=hood^lim^upper^lower
 unit=lid+hood
-print('lip, pads only:',(body^unit).volume())
-assert ((body^unit)-pads).volume()<.001 and (body^unit).volume()<5.5
+assert (body^unit).volume()<.001
+assert (body^unit.translate((0,0,1.4))).volume()>.1
+assert (body^unit.translate((0,0,3.1))).volume()<.001
 for obj in [board,glass,box(30,90,29.5,30,0,-30),box(30,30,25,34.5),box(30,32,2,6,5),box(14,20,2,7,-20.9,0,4),box(31.32,33.77,22,2)]:
     print(obj.bounding_box(), (body^obj).volume(), (unit^obj).volume())
     assert (body^obj).volume()<.001 and (unit^obj).volume()<.001
 save('02_Integrated',unit)
 # Fill only the last 0.45 mm of the blind front engravings.
 body+=box(51.6,0.65,5,13,0,-27.275)
+old=read_part(out.parent/'FlatV4_4'/'03_Duet.stl')
+assert ((old-body)^box(70,60,0,22)).volume()<.001
 from matplotlib.textpath import TextPath
 from matplotlib.font_manager import FontProperties
-import sys
-sys.path.insert(0,str(out.parent/"FlatV4_5"))
 from parts import export
 
 def lettering(text,width,y,x=0,italic=False):
@@ -126,6 +130,13 @@ inlaid=body-sign
 assert (inlaid^sign).volume()<.001 and abs(inlaid.volume()+sign.volume()-body.volume())<.001
 save('03_Duet',inlaid)
 export(out/'03_Freeman.3mf',[('Body','#252A32',tr.load(out/"03_Duet.stl")),('Signature','#FFF1CF',tr.util.concatenate([mesh(p) for p in sign.decompose()]))])
+for ver,d in [('FlatV4_3',1.65),('FlatV4_6',pilot)]:
+    verts=tr.load(out.parent/ver/'03_Duet.stl').vertices
+    for x in (-25,25):
+        for y in (-17,17):
+            r=np.linalg.norm(verts[np.isclose(verts[:,2],20.4),:2]-[x,y],axis=1)
+            assert np.isclose(r.min()*2,d,atol=.001)
+    print(ver, 'PCB hole diameter',round(r.min()*2,3))
 def render(items,az,el,centre,scale):
     az,el=np.radians([az,el]); c,s=np.cos(az),np.sin(az)
     u=np.array([c,-s,0]); v=np.array([s,c,0])*np.sin(el)+[0,0,np.cos(el)]
@@ -188,7 +199,7 @@ canvas=Image.new('RGB',(1440,720));canvas.paste(a);canvas.paste(b,(720,0));canva
 # Alternate orientation: continuous C-shaped paths, rear face on bed.
 save('02_BackDown',unit.rotate((-90,0,0)))
 
-from zipfile import ZipFile, ZIP_DEFLATED
-with ZipFile(out/'Duet_V4_6.zip','w',ZIP_DEFLATED) as archive:
-    for name in ['02_BackDown.stl','02_Integrated.stl','03_Duet.stl','03_Freeman.3mf','README.md']:
-        archive.write(out/name,name)
+# Detail images of the interior face and corresponding outside lid edge.
+a=render([(body^box(12,5,21,6,11,27),cream)],-23,24,[11,26.8,23.5],90)
+b=render([(unit^box(12,4,21,5,11,26),cream)],158,21,[11,26,23.5],90)
+canvas.paste(a);canvas.paste(b,(720,0));canvas.save(out/'detail.png')

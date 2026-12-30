@@ -11,10 +11,10 @@
 #include "VoxDisplay.h"
 #include "VoxKnock.h"
 #include "TankArt.h"
+#include "PixelArt.h"
 #include "RadioFish.h"
 #include <BLEDevice.h>
 #include "Nameplate.h"
-#include "Shake.h"
 #include "Adxl345.h"
 #include "AccelInteraction.h"
 #include "LiveLab.h"
@@ -22,8 +22,7 @@ static VoxKnock knock;
 #include "SoundActions.h"
 static SoundActions gestures;
 static LiveLab lab;
-static Shake shake;
-static ShakeDetector shakeDetector;
+static bool backStyleArmed=false;
 static AccelInteraction accelInteraction;
 static Adxl345 accelerometer;
 static uint32_t accelerometerSampleAt = 0;
@@ -33,9 +32,9 @@ static uint32_t invertedSinceMs = 0;
 static bool invertedClearDone = false;
 static bool invertedGravityActive = false;
 static bool labMode=false;
-static uint32_t shakeAt=0;
-static portMUX_TYPE shakeLock=portMUX_INITIALIZER_UNLOCKED;
+
 #include <WiFi.h>
+#include "TankWifi.h"
 #include <time.h>
 
 /*
@@ -1281,6 +1280,7 @@ TFT_eSprite clockFlipSprite = TFT_eSprite(&tft);
 Preferences prefs;
 
 Fish manualFish[MAX_FISH_POOL];
+static PixelBay::Swim baySwim[MAX_FISH_POOL];
 Fish radioFish[RadioFish::limit];
 uint8_t radioSize[RadioFish::limit];
 int radioCount=0;
@@ -1322,7 +1322,7 @@ SettingsTab activeSettingsTab = SETTINGS_TAB_TANK;
 BackgroundStyle backgroundStyle = DEFAULT_BACKGROUND_STYLE;
 TankArt::Style tankStyle = TankArt::Classic;
 uint8_t tankPreset[TankArt::Count] = {};
-const char* const presetKeys[] = {"", "matrix_p", "reef_p", "abyss_p"};
+const char* const presetKeys[] = {"", "matrix_p", "reef_p", "abyss_p", "pixel_p"};
 uint16_t backgroundGradientColor = DEFAULT_BACKGROUND_GRADIENT_COLOR;
 bool backgroundRainbowEnabled = false;
 uint16_t backgroundRainbowColor = DEFAULT_BACKGROUND_GRADIENT_COLOR;
@@ -1383,6 +1383,8 @@ KeyboardMode keyboardMode = KEYBOARD_LOWER;
 bool wifiEnabled = false;
 bool wifiRadioStarted = false;
 bool wifiScanInProgress = false;
+namespace TankRemote { TankWifi::Connection link{}; }
+int wifiAttempt = 0;
 bool wifiConnecting = false;
 bool wifiConnected = false;
 bool wifiConnectionFailed = false;
@@ -1539,7 +1541,7 @@ int displayRotation() {
 void applyTouchOrientation() {}
 
 void applyDisplayOrientation(bool clearScreen) {
-  if (g_panel) ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel, displayFlip180, displayFlip180));
+  orientPanel(displayFlip180);
   if (clearScreen && spriteReady) canvas.fillSprite(BG_COLOR);
 }
 
@@ -2466,7 +2468,7 @@ void nextTankPreset() {
   if (tankStyle == TankArt::Classic) {
     cycleBackgroundStyle(1);
   } else {
-    tankPreset[tankStyle] = (tankPreset[tankStyle] + 1) % TankArt::presets;
+    tankPreset[tankStyle] = (tankPreset[tankStyle] + 1) % TankArt::presetCount(tankStyle);
     markSettingsDirty();
   }
   Serial.printf("Style %u, preset %d\n", unsigned(tankStyle),
@@ -3195,7 +3197,7 @@ void savePersistentState() {
   prefs.putUChar("clk_style", (uint8_t)clockDisplayStyle);
   prefs.putUChar("clk_pos", (uint8_t)clockSmallPosition);
   prefs.putUChar("clk_font", (uint8_t)asciiClockFontIndex);
-  prefs.putBool("clk_flip", clockFlipHorizontal);
+  prefs.putBool("clk_extra_flip", clockFlipHorizontal);
   prefs.putUShort("clk_s_col", clockSmallTextColor);
   prefs.putUShort("clk_a_col", clockAsciiTextColor);
   prefs.putBool("clk_s_rn", clockSmallRainbowEnabled);
@@ -3224,7 +3226,7 @@ void loadPersistentState() {
   uint8_t version = prefs.getUChar("ver", 0);
   tankStyle = static_cast<TankArt::Style>(prefs.getUChar("tank_style", 0) % TankArt::Count);
   for (int i = 1; i < TankArt::Count; ++i)
-    tankPreset[i] = prefs.getUChar(presetKeys[i], 0) % TankArt::presets;
+    tankPreset[i] = prefs.getUChar(presetKeys[i], 0) % TankArt::presetCount(i);
   bool migratedSpawnDefaults = false;
   if (version != 0) {
     fishTargetCount = prefs.getInt("fish", DEFAULT_FISH);
@@ -3285,7 +3287,7 @@ void loadPersistentState() {
     clockDisplayStyle = (ClockDisplayStyle)prefs.getUChar("clk_style", (uint8_t)CLOCK_STYLE_SMALL_TEXT);
     clockSmallPosition = (ClockSmallPosition)prefs.getUChar("clk_pos", (uint8_t)CLOCK_SMALL_TOP);
     asciiClockFontIndex = prefs.getUChar("clk_font", DEFAULT_ASCII_CLOCK_FONT_INDEX);
-    clockFlipHorizontal = prefs.getBool("clk_flip", false);
+    clockFlipHorizontal = prefs.getBool("clk_extra_flip", false);
     clockSmallTextColor = prefs.getUShort("clk_s_col", DEFAULT_SMALL_CLOCK_COLOR);
     clockAsciiTextColor = prefs.getUShort("clk_a_col", DEFAULT_ASCII_CLOCK_COLOR);
     clockSmallRainbowEnabled = prefs.getBool("clk_s_rn", false);
@@ -3366,7 +3368,9 @@ const char* internetTimeStatus() {
 
 void ensureWifiRadioStarted() {
   if (wifiRadioStarted) return;
+  WiFi.persistent(false); // NVS profiles are managed here, not rewritten on each attempt.
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(false); // serviceWifi owns priority and retry timing.
   WiFi.setSleep(true); // Wi-Fi and the BLE peripheral share the radio.
   wifiRadioStarted = true;
 }
@@ -3465,6 +3469,7 @@ void startWifiConnect(const char* ssid, const char* pass, bool savePendingCreden
   ensureWifiRadioStarted();
   copySafe(pendingWifiSsid, sizeof(pendingWifiSsid), ssid);
   copySafe(pendingWifiPass, sizeof(pendingWifiPass), pass ? pass : "");
+  wifiAttempt = 0;
   wifiSavePendingCredentials = savePendingCredentials;
   wifiConnecting = true;
   wifiConnected = false;
@@ -3585,8 +3590,16 @@ void serviceWifi(unsigned long now) {
   if (wifiConnecting) {
     if (now - wifiConnectStartMs >= WIFI_CONNECT_TIMEOUT_MS) {
       wifiConnecting = false;
+      if (!wifiSavePendingCredentials && TankRemote::link.hasNext(wifiAttempt)) {
+        const int next = wifiAttempt + 1;
+        const auto& profile = TankRemote::link.at(next);
+        startWifiConnect(profile.ssid, profile.pass, false);
+        wifiAttempt = next;
+        return;
+      }
       wifiConnectionFailed = true;
       wifiSavePendingCredentials = false;
+      wifiLastReconnectMs = now;
       WiFi.disconnect(false);
       setWifiStatus("Connect failed");
     }
@@ -3779,6 +3792,7 @@ void applyFishPopulation() {
   fishTargetCount = clampVal(fishTargetCount, MIN_FISH, MAX_FISH);
   for (int i = 0; i < MAX_FISH_POOL; i++) {
     bool shouldBeActive = (i < fishTargetCount);
+    if (!shouldBeActive) baySwim[i]={};
     if (shouldBeActive && !manualFish[i].active) activateFish(manualFish[i], true);
     if (!shouldBeActive && manualFish[i].active) manualFish[i].active = false;
   }
@@ -4197,6 +4211,8 @@ void keepFishOutsideSquid(Fish& f) {
 }
 
 void updateFish(float dt) {
+  if(tankStyle==TankArt::Pixel) PixelBay::puffer.advance(PixelBay::shelter.hiding,dt);
+  else PixelBay::puffer={};
   const float t = aquariumTimeSec();
   int fishCount = activeFishLimit();
   float centerX[RadioFish::limit+MAX_FISH_POOL];
@@ -4211,6 +4227,14 @@ void updateFish(float dt) {
   for (int i = 0; i < fishCount; i++) {
     Fish& f = fishPool[i];
     if (!f.active) continue;
+
+    if (tankStyle!=TankArt::Pixel || invertedGravityActive) baySwim[i]={};
+    else if (!f.fallingIn && baySwim[i].advance(PixelBay::shelter.hiding,dt,centerX[i],centerY[i],
+                                              f.vx,f.vy,f.speed,frand)) {
+      f.x=centerX[i]-f.visualWidth*.5f;
+      f.y=centerY[i]-FISH_CENTER_Y_OFFSET;
+      continue;
+    }
 
     // Newly added fish fall in from above the water before joining the school.
     if (f.fallingIn) {
@@ -4243,6 +4267,7 @@ void updateFish(float dt) {
     if (fishAvoidanceEnabled()) {
       for (int j = 0; j < fishCount; j++) {
         if (i == j || !fishPool[j].active) continue;
+        if (tankStyle==TankArt::Pixel && baySwim[j].stage!=PixelBay::Swim::Free) continue;
         Fish& n = fishPool[j];
 
         float dx = n.x - f.x;
@@ -4288,7 +4313,8 @@ void updateFish(float dt) {
     }
 
     // Feed-seeking behavior
-    int fi = closestFlakeForFish(f, 140.0f);
+    const bool retreating = tankStyle==TankArt::Pixel && PixelBay::shelter.hiding;
+    int fi = retreating ? -1 : closestFlakeForFish(f, 140.0f);
     if (fi >= 0) {
       float dx = flakes[fi].x - (tankStyle == TankArt::Classic ? f.x : fCenterX);
       float dy = flakes[fi].y - (tankStyle == TankArt::Classic ? f.y : fCenterY);
@@ -4862,13 +4888,13 @@ void drawRadioLabels(TFT_eSprite& s) {
     }
     used[count++]={x,y,w};
     s.fillRect(x,y,w,14,0x0843);
-    int right=x+w-3;
+    int left=x+2;
     for(int k=0;k<label.length;k++) {
       const auto* glyph=label.glyphs[k];
       int advance=glyph[0]<128?6:12;
       for(int row=0;row<12;row++) for(int col=0;col<advance;col++)
-        if(glyph[1+row] & (0x800>>col)) s.drawPixel(right-col,y+1+row,i==0?TFT_YELLOW:TFT_WHITE);
-      right-=advance;
+        if(glyph[1+row] & (0x800>>col)) s.drawPixel(left+col,y+1+row,i==0?TFT_YELLOW:TFT_WHITE);
+      left+=advance;
     }
   }
 }
@@ -5498,7 +5524,7 @@ void drawKeyboardKeys(TFT_eSprite& s) {
 
 void drawWifiMainPanel(TFT_eSprite& s) {
   char ssidLabel[24];
-  const char* shownSsid = wifiConnecting ? pendingWifiSsid : wifiSsid;
+  const char* shownSsid = wifiConnecting || wifiConnected ? pendingWifiSsid : wifiSsid;
   formatShortText(ssidLabel, sizeof(ssidLabel), shownSsid[0] ? shownSsid : "(none)", 18);
 
   drawWifiPanelBase(s, "WiFi");
@@ -6105,7 +6131,7 @@ void drawClockStylePanel(TFT_eSprite& s) {
     drawClockStyleFontRow(s);
   }
 
-  drawClockStyleChoiceRow(s, CLOCK_STYLE_ROW_3_Y, "Flip Clock", "Off", "On",
+  drawClockStyleChoiceRow(s, CLOCK_STYLE_ROW_3_Y, "Extra Flip", "Off", "On",
                           !clockFlipHorizontal, clockFlipHorizontal);
   drawClockStyleColorRow(s);
   drawButton(s, CLOCK_STYLE_CLOSE_X, CLOCK_STYLE_CLOSE_Y, CLOCK_STYLE_CLOSE_W, CLOCK_STYLE_CLOSE_H, "X", TFT_WHITE, TFT_RED);
@@ -6197,6 +6223,24 @@ void serviceCaptureAfterDraw(TFT_eSprite& s) {
 
 void drawTankArt(TFT_eSprite& s, float t, bool background) {
   using namespace TankArt;
+  if (tankStyle == Pixel) {
+    bool occupied=false;
+    for(int i=0;i<activeFishLimit();++i) occupied |= baySwim[i].hidden();
+    PixelBay::scene(s,t,tankPreset[Pixel],occupied);
+    PixelBay::residents(s,t);
+    for (int i=0;i<activeBubbleLimit();++i) {
+      const Bubble& b=bubbles[i];
+      if(b.active) s.drawRect(int(b.x),int(b.y),3,3,rgb(0x48b8da));
+    }
+    for (int i=0;i<activeFishLimit();++i) {
+      const Fish& f=fishPool[i];
+      if(f.active && !baySwim[i].hidden()) PixelBay::fish(s,int(f.x+f.visualWidth*.5f),int(f.y+FISH_CENTER_Y_OFFSET),
+                                 f.vx<0?-1:1,i,5*t+f.phase,tankPreset[Pixel],baySwim[i].scale());
+    }
+    PixelBay::drawPuffer(s);
+    for(const Flake& f:flakes) if(f.active) s.fillRect(int(f.x),int(f.y),3,3,rgb(0xffed91));
+    return;
+  }
   const Palette& p = colors[tankStyle - 1][tankPreset[tankStyle]];
   if (background) water(s, tankStyle, p, t);
   else clearRenderSurface(s);
@@ -7433,14 +7477,9 @@ void processTouch() {
 }
 
 // ------------------------------ Setup / Loop ---------------------------------
-static void onTilt() {
-  portENTER_CRITICAL_ISR(&shakeLock);
-  shake.edge(millis());
-  portEXIT_CRITICAL_ISR(&shakeLock);
-}
-
 #include "TankRemote.h"
 #include "TankBle.h"
+#include "BubbleK1.h"
 
 void drawNetworkIndicator(TFT_eSprite& s) {
   if(!wifiEnabled) return;
@@ -7472,7 +7511,7 @@ void setup() {
   pinMode(TFT_BACKLIGHT_PIN, OUTPUT);
   digitalWrite(TFT_BACKLIGHT_PIN, HIGH);
   Serial.println("Starting ST7789");
-  initDisplay();
+  initDisplay(displayFlip180);
   static uint16_t bars[240];
   for (int x = 0; x < 240; ++x)
     bars[x] = swap565(x < 80 ? TFT_RED : x < 160 ? TFT_GREEN : TFT_BLUE);
@@ -7482,7 +7521,6 @@ void setup() {
   if (!spriteReady || mainCanvasActualColorDepth != 16) {
     for (;;) { Serial.println("No RGB565 canvas"); delay(2000); }
   }
-  applyDisplayOrientation(false);
   tft.setTextFont(2);
   initLightingHardware();
   for (auto& key : keys) key.begin();
@@ -7522,6 +7560,7 @@ void setup() {
   TankRemote::initStorage();
   TankRemote::begin();
   TankBle::begin();
+  BubbleK1::begin();
   if(!(TankRemote::policy.themes & (1<<tankStyle))) tankStyle=static_cast<TankArt::Style>(TankRemote::next(tankStyle));
   lastMs = millis();
   aquariumNowMs = lastMs;
@@ -7536,6 +7575,9 @@ void loop() {
   serviceWifi(millis());
   TankRemote::report();
   if(TankBle::poll()) { knock.drain([](const int32_t (*)[2]) {}); delay(5); return; }
+  if(!labMode && BubbleK1::poll()) {
+    knock.drain([](const int32_t (*)[2]) {}); lastMs=millis(); delay(4); return;
+  }
   unsigned long now = millis();
   unsigned long elapsedMs = now - lastMs;
   lastMs = now;
@@ -7550,18 +7592,33 @@ void loop() {
     if (accelerometer.readAcceleration(accelerometerX, accelerometerY, accelerometerZ)) {
       accelerometerSampleValid = true;
       accelInteraction.update(accelerometerX, accelerometerY, accelerometerZ, now);
-      if (TankRemote::enabled(TankRemote::ShakeStyle) && shakeDetector.update(accelerometerX, accelerometerY, accelerometerZ, now)) onTilt();
     } else {
       accelerometerSampleValid = false;
     }
   }
 
-  if (accelerometer.ready && accelerometerSampleValid) {
-    invertedGravityActive = TankRemote::enabled(TankRemote::Invert) && accelInteraction.isInverted();
-  }
+  using Mode = KnockSequence::Mode;
+  const bool valid = accelerometer.ready && accelerometerSampleValid;
+  using Zone = AccelInteraction::KnockZone;
+  const auto zone = valid ? accelInteraction.knockZone() : Zone::Buffer;
+  const bool inverted = zone==Zone::Inverted;
+  const bool upright = valid && accelInteraction.isUpright();
+  if (upright) backStyleArmed=true;
+  if (inverted || labMode || !valid) backStyleArmed=false;
+  Mode mode=Mode::Ignore;
+  if (labMode) mode=Mode::Lab;
+  else if (zone==Zone::Normal || !accelerometer.ready) mode=Mode::Normal;
+  else if (inverted && TankRemote::enabled(TankRemote::Lab)) mode=Mode::Inverted;
+  else if (zone==Zone::Back && backStyleArmed && TankRemote::enabled(TankRemote::BackStyle))
+    mode=Mode::Back;
+  knock.select(mode);
+
+  invertedGravityActive = inverted && TankRemote::enabled(TankRemote::Invert);
   if (invertedGravityActive) {
     if (!invertedSinceMs) invertedSinceMs = now;
-    if (!invertedClearDone && (uint32_t)(now - invertedSinceMs) >= 3000) {
+    // A five-knock test session owns this inversion until the tank is turned back.
+    if (labMode) invertedClearDone=true;
+    if (!invertedClearDone && !knock.enteringLab() && (uint32_t)(now - invertedSinceMs) >= 3000) {
       fishTargetCount = 0;
       applyFishPopulation();
       autoFeedSprinkleActive = false;
@@ -7575,39 +7632,9 @@ void loop() {
     invertedClearDone = false;
   }
 
-  portENTER_CRITICAL(&shakeLock);
-  const auto motion=shake.poll(millis());
-  const bool shaking=shake.moving();
-  portEXIT_CRITICAL(&shakeLock);
-  if(motion!=Shake::Disabled && (!labMode || motion==Shake::ToggleLab)) {
-    shakeAt=now;
-    knock.reset();
-    gestures = {};
-    lab.d.wind=lab.d.pure=0;
-    if(motion==Shake::ClearTank) {
-      Serial.println("Long shake ignored; invert tank for 3 seconds to clear fish");
-    } else if(motion==Shake::ToggleLab) {
-      labMode=!labMode;
-      if(labMode) lab.reset();
-      Serial.println(labMode?"MODE LAB":"MODE TANK");
-    } else if(motion==Shake::NextStyle) {
-      // Theme switching is allowed only when the board is lying flat in its
-      // normal orientation. Picking it up and rotating it must not trigger.
-      if (accelInteraction.isFlat() && !accelInteraction.isInverted()) {
-        tankStyle=static_cast<TankArt::Style>(TankRemote::next(tankStyle));
-        markSettingsDirty();
-        Serial.printf("Flat shake: style %u\n", unsigned(tankStyle));
-      } else {
-        Serial.println("Shake ignored: board is not flat");
-      }
-    } else if(motion==Shake::NextPreset) nextTankPreset();
-    else if(motion==Shake::Feed) startAutoFeedSprinkle(now);
-  }
   fishPool=manualFish;
   // BLE fish scanning is intentionally disabled. Classic uses the local fish pool.
   // Do not allocate the inactive scanner ranking buffer; reserve SRAM for TLS.
-  const bool settling=(!labMode && shaking) || now-shakeAt<650;
-  if(settling) knock.drain([](const int32_t (*)[2]) {});
   if(!labMode) updateClock(now);
   bool buttonDown = false;
   for (auto& key : keys) {
@@ -7618,14 +7645,16 @@ void loop() {
     else startAutoFeedSprinkle(aquariumNowMs);
   }
   SoundActions::Event event=SoundActions::None;
-  auto action = settling ? VoxKnock::Action::None : knock.poll(buttonDown, [&](const int32_t pcm[][2]) {
+  auto action = knock.poll(buttonDown, [&](const int32_t pcm[][2]) {
     lab.process(pcm);
     if(labMode) return;
+    if(tankStyle==TankArt::Pixel && lab.d.ticks>150) PixelBay::shelter.tick(lab.d.rms,lab.d.floor);
+    else PixelBay::shelter={};
     auto detected=gestures.tick(lab.d);
     if(detected!=SoundActions::None) event=detected;
   });
   if(action==VoxKnock::Action::ToggleLab && TankRemote::enabled(TankRemote::Lab)) {
-    // Keep the five-hit sequence saturated until the tapping stops.
+    if(inverted) invertedClearDone=true;
     labMode=!labMode;
     gestures={};
     lab.reset();
@@ -7636,25 +7665,25 @@ void loop() {
     serviceSettingsPersistence(now);
     if(spriteReady && (int32_t)(now-lab.nextFrame)>=0) {
       lab.nextFrame=now+100;
-      if (g_panel) ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel, !displayFlip180, displayFlip180));
       for(int y=0;y<SCREEN_H;y+=mainCanvasRenderHeight) {
         stripRenderActive=mainCanvasRenderHeight<SCREEN_H;
         stripRenderY=y;
         applyRenderViewport(canvas);
-        canvas.setRotation(2);
         lab.draw(canvas,knock.ready(),accelerometer.ready && accelerometerSampleValid,accelerometerX,accelerometerY,accelerometerZ,accelInteraction);
         canvas.fillRect(126,5,114,19,0x0843);
         canvas.setTextColor(0x47df); canvas.drawString(TankRemote::netStatus(),128,7,2);
-        canvas.setRotation(0);
         canvas.resetViewport();stripRenderActive=false;
         sendRows(canvas.getPointer(),y,min(mainCanvasRenderHeight,SCREEN_H-y));
       }
-      if (g_panel) ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel, displayFlip180, displayFlip180));
     }
     delay(1);
     return;
   }
-  if(event==SoundActions::Color && TankRemote::enabled(TankRemote::Blow)) {
+  if(action==VoxKnock::Action::NextStyle) {
+    tankStyle=static_cast<TankArt::Style>(TankRemote::next(tankStyle));
+    markSettingsDirty();
+    Serial.printf("Back double knock: style %u\n", unsigned(tankStyle));
+  } else if(event==SoundActions::Color && TankRemote::enabled(TankRemote::Blow)) {
     nextTankPreset();
     Serial.printf("Blow: preset %d\n", tankStyle == TankArt::Classic ? backgroundCycleIndex(backgroundStyle) : tankPreset[tankStyle]);
   } else if(event==SoundActions::AddFish && TankRemote::enabled(TankRemote::Whistle) && tankStyle!=TankArt::Classic) {

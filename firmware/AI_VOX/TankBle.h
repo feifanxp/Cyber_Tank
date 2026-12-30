@@ -37,6 +37,9 @@ struct Receiver : BLECharacteristicCallbacks, BLEServerCallbacks {
   void onWrite(BLECharacteristic *ch) override {
     if(saved || pending) return;
     String packet=ch->getValue();
+    if(packet=="CAPS" && !active) {
+      awaitingResult=false; status->setValue(String("WIFI3")); return;
+    }
     if(packet=="START") {
       clear(); awaitingResult=false; active=true; status->setValue(String("READY")); return;
     }
@@ -57,18 +60,16 @@ struct Receiver : BLECharacteristicCallbacks, BLEServerCallbacks {
   char message[1025]{};
 } receiver;
 void display(const String &name, uint32_t code) {
-  if(g_panel) ESP_ERROR_CHECK(esp_lcd_panel_mirror(g_panel,!displayFlip180,displayFlip180));
   for(int y=0;y<SCREEN_H;y+=mainCanvasRenderHeight) {
     stripRenderActive=mainCanvasRenderHeight<SCREEN_H; stripRenderY=y;
     applyRenderViewport(canvas);
-    canvas.setRotation(2);
     canvas.fillSprite(0x0927); canvas.setTextSize(1); canvas.setTextDatum(TL_DATUM);
     canvas.setTextColor(0x47df); canvas.drawCentreString("BLUETOOTH SETUP",120,22,2);
     canvas.setTextColor(TFT_WHITE); canvas.drawCentreString(name,120,57,4);
     canvas.drawCentreString("PAIRING CODE",120,101,2);
     canvas.setTextColor(0x47df); canvas.drawCentreString(String(code),120,126,4);
     canvas.setTextColor(TFT_WHITE); canvas.drawCentreString("Enter on your phone or PC",120,192,2);
-    canvas.setRotation(0); canvas.resetViewport(); stripRenderActive=false;
+    canvas.resetViewport(); stripRenderActive=false;
     sendRows(canvas.getPointer(),y,min(mainCanvasRenderHeight,SCREEN_H-y));
   }
 }
